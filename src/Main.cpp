@@ -54,12 +54,36 @@ Agenda    : comando de acionamento para desligar o motor conforme o intervalo de
 
 *** Se a leitura inicial do PCF falhar, o controle aguarda uma leitura válida.
 
+### RELÉ 6 DURANTE ATUALIZAÇÃO OTA ###
+    ** Desligado durante a atualização OTA para evitar que a válvula proporcional 
+       ligada com o VCC em série nesse relé mude de posição.
+
+O relé 6 é ativo em nível baixo e utiliza o bit 5 do PCF8574 de saída.
+Para desligá-lo durante a atualização, prepareOutputsForOTA() ativa a flag
+otaInProgress, coloca o bit 5 em nível alto e grava a saída via writeOutputPLC().
+Falhas de escrita no PCF são registradas no log.
+
+Arquivos alterados fora de Main.cpp:
+- include/BlynkEdgent.h: declaração de prepareOutputsForOTA().
+- include/OTA.h: chamada da função após Update.begin() no OTA pelo Blynk.
+- include/ConfigMode.h: chamada da função no início do upload pelo portal.
+
+A TaskIOControl mantém o bit 5 em nível alto enquanto otaInProgress estiver
+ativa, evitando que a sinalização normal do estado do motor volte a ligar o
+relé durante o OTA. A flag é reinicializada quando o firmware reinicia.
+
+Ao receber o comando OTA pelo Blynk, OTA.h linha 20 coloca "Atualização OTA em execução..." na fila
+de logs antes da espera de dois segundos e da desconexão. A mensagem é apenas
+informativa e sua entrega ao aplicativo não é garantida, pois
+a fila pode estar cheia ou a conexão pode cair antes de a fila ser processada e descartar a mensagem.
+
+Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme status de bloquearValvula (sensor de corrente)
 
 *************************************************************/
 
 #ifdef CONFIG_JACUI                    // HW DE TESTE EM BANCADA
   // 1ª Opção: Jacuí
-  uint8_t tempoStart          = 60;     // para dar tempo do wi-fi iniciar no roteador externo
+  uint8_t tempoStart          = 6;     // para dar tempo do wi-fi iniciar no roteador externo
   uint8_t calTemp             = 30;    // Ajuste de calibração da temperatura interna do ESP32 (diminuir sobe no app)
   uint8_t inputNivelSensorPin = 35;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
   float   setCorrente         = 0.02f; // 1.2 A - Corrente média (A) abaixo da qual os relés 3 e 4 são ligados e válvula é fechada
@@ -104,7 +128,7 @@ Agenda    : comando de acionamento para desligar o motor conforme o intervalo de
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.2.2"
+#define BLYNK_FIRMWARE_VERSION "0.2.4"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -183,6 +207,7 @@ Preferences preferences;
 ModbusClientRTU mbClient(Serial1);
 
 unsigned char output_PLC = 0b11111111;
+volatile bool otaInProgress = false;
 
 // =====================================================
 // NTP
@@ -1405,7 +1430,7 @@ void TaskBlynk(void *pv)
 
 // Envia logs da fila para o Blynk adicionando Data e Hora (máximo 10 por ciclo para evitar stack overflow)
 int logsProcessados = 0;
-while ((xQueueReceive(qLog, &logMsg, 0) == pdTRUE) && (logsProcessados < 10)) {
+while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
     char logComTimestamp[150]; // Buffer para armazenar o log final com o tempo
     SystemTimeData timeCopy;
     bool rtcValido = false;
@@ -2066,17 +2091,17 @@ void TaskIOControl(void *pv)
     if (mbCopy.status == 0x00) { // Sensor OK
       if (bloquearValvula) {
         // Liga Relé 3 (Bit 2) e Relé 4 (Bit 3) em nível lógico BAIXO (0 = Ligado)
-        output_PLC &= ~(1 << 2); 
+        //output_PLC &= ~(1 << 2); 
         output_PLC &= ~(1 << 3); 
         //ESP_LOGW(TAG_IO, "Supervisor: Corrente %.2fA < %.2fA. Relés 3 e 4 LIGADOS.", mediaCorrente, setCorrente);
       } else {
         // Desliga Relé 3 e Relé 4 colocando em nível lógico ALTO (1 = Desligado)
-        output_PLC |= (1 << 2);
+        //output_PLC |= (1 << 2);
         output_PLC |= (1 << 3);
       }
     } else {
       // Caso o sensor caia ou dê erro, por segurança desliga os relés 3 e 4
-      output_PLC |= (1 << 2);
+      //output_PLC |= (1 << 2);
       output_PLC |= (1 << 3);
     }
 
@@ -2088,7 +2113,9 @@ void TaskIOControl(void *pv)
     }
 
     // --- SINALIZAÇÃO DO ESTADO DO MOTOR ---
-    if (inputCopy.motorStatus) {
+    if (otaInProgress) {
+      output_PLC |= (1 << 5);
+    } else if (inputCopy.motorStatus) {
       output_PLC |= (1 << 5);
     } else {
       output_PLC &= ~(1 << 5);
@@ -2714,6 +2741,15 @@ bool writeOutputPLC()
     ESP_LOGW(TAG_IO, "Timeout ao acessar I2C para escrita PCF saida; mutex em uso por: %s",
              ownerName);
     return false;
+  }
+}
+
+void prepareOutputsForOTA()
+{
+  otaInProgress = true;
+  output_PLC |= (1 << 5);
+  if (!writeOutputPLC()) {
+    ESP_LOGE(TAG_IO, "Falha ao desligar o rele 6 antes da atualizacao OTA");
   }
 }
 

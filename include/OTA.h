@@ -6,6 +6,7 @@
 String overTheAirURL;
 
 extern BlynkTimer edgentTimer;
+void queueLogf(const char *fmt, ...);
 
 BLYNK_WRITE(InternalPinOTA) {
   overTheAirURL = param.asString();
@@ -16,6 +17,7 @@ BLYNK_WRITE(InternalPinOTA) {
     }
 #endif
 
+  queueLogf("Atualização OTA em execução...");
   edgentTimer.setTimeout(2000L, [](){
     // Start OTA
     Blynk.logEvent("sys_ota", "OTA started");
@@ -57,6 +59,8 @@ void enterOTA() {
     BlynkState::set(MODE_ERROR);
     return;
   }
+
+  prepareOutputsForOTA();
 
   if (http.hasHeader("x-MD5")) {
     String md5 = http.header("x-MD5");

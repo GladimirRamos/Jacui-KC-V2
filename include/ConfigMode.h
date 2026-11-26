@@ -156,6 +156,7 @@ void enterConfigMode()
       DEBUG_PRINT(String("Update: ") + upload.filename);
       //WiFiUDP::stop();
 
+      prepareOutputsForOTA();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) { //start with max available size
         DEBUG_PRINT(Update.errorString());
       }

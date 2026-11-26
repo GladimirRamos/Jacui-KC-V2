@@ -3,6 +3,8 @@ extern "C" {
   void app_loop();
 }
 
+void prepareOutputsForOTA();
+
 extern uint32_t lastAliveBlynk;
 void markBlynkAlive();            // atualiza markBlynkAlive timestamp com proteção (definida em Main.cpp)
 void setBlynkOnline(bool online); // publica o estado da conexão para outras tasks (definida em Main.cpp)
