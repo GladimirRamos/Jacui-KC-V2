@@ -56,7 +56,7 @@ Agenda    : comando de acionamento para desligar o motor conforme o intervalo de
 
 ### RELÉ 6 DURANTE ATUALIZAÇÃO OTA ###
     ** Desligado durante a atualização OTA para evitar que a válvula proporcional 
-       ligada com o VCC em série nesse relé mude de posição.
+       ligada com o VCC em série nesse relé mude de posição.é
 
 O relé 6 é ativo em nível baixo e utiliza o bit 5 do PCF8574 de saída.
 Para desligá-lo durante a atualização, prepareOutputsForOTA() ativa a flag
@@ -1522,7 +1522,7 @@ while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
       blynkWriteIfChanged(V20, maxValve);
       blynkWriteIfChanged(V56, runCopy.nivelMedido); // <- Publica no pino virtual V56 analogico escalonado de 0 a 100
       blynkWriteIfChanged(V21, dacValveCopy); // <- Publica o valor atual do DAC (0 a 127)
-      blynkWriteIfChanged(V29, (int)((~(output_PLC >> 2)) & 0x01)); // Bit 2: rele 3/4 (0=ligado, 1=desligado)
+      blynkWriteIfChanged(V29, (int)((~(output_PLC >> 3)) & 0x01)); // Leitura do bit 3: relé 4 (0=ligado, 1=desligado)
 
       if (inputCopy.modoLocal) {
         blynkWriteIfChanged(V49, 0);
@@ -1822,11 +1822,11 @@ static bool getScheduledMotorOff(const ScheduleData &schedule,
   if (schedule.horaLigaSec <= schedule.horaDesligaSec) {
     dentroHorario =
       time.secDay >= schedule.horaLigaSec &&
-      time.secDay <= schedule.horaDesligaSec;
+      time.secDay < schedule.horaDesligaSec;
   } else {
     dentroHorario =
       time.secDay >= schedule.horaLigaSec ||
-      time.secDay <= schedule.horaDesligaSec;
+      time.secDay < schedule.horaDesligaSec;
   }
 
   motorOff = diaAtivo && dentroHorario;
@@ -1879,6 +1879,7 @@ void TaskIOControl(void *pv)
   PulseType ultimoPulsoNivel = PULSE_NONE;
   bool limitesNivelInvalidos = false;
   bool leituraNivelValida = false;
+  bool rtcFailsafeAtivado = false;  // Rastreia se failsafe foi ativado
 
   for (;;) {
     markAlive(lastAliveIO, millis());
@@ -2187,6 +2188,28 @@ void TaskIOControl(void *pv)
       ESP_LOGI(TAG_IO, "Controle de nivel desativado; reconciliacao da agenda pendente");
     }
     nivelControleAtivoAnterior = nivelControleAtivo;
+
+    // FAILSAFE: Se RTC falha em modo agenda, muda para remoto
+    if (rtcErrorCopy && sch.remotoOuAgenda == 1 && !rtcFailsafeAtivado) {
+      rtcFailsafeAtivado = true;
+      ESP_LOGW(TAG_IO, "RTC indisponivel! Ativando failsafe: mudando para modo REMOTO");
+      queueLogf("RTC falhou! Sistema em modo REMOTO");
+      
+      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(100)) == pdTRUE) {
+        gSchedule.remotoOuAgenda = 0;  // Muda para remoto (0)
+        xSemaphoreGive(mtxData);
+      }
+      
+      // Salva a mudança na NVS
+      saveScheduleToNVS();
+    }
+    
+    // Se RTC recuperar, reseta flag para permitir voltar à agenda se necessário
+    if (!rtcErrorCopy && rtcFailsafeAtivado) {
+      rtcFailsafeAtivado = false;
+      ESP_LOGI(TAG_IO, "RTC recuperado. Failsafe desativado");
+      queueLogf("RTC normalizado. Failsafe desativado");
+    }
 
     // Se está em modo local, não comanda via APP/agenda abaixo
     if (inputCopy.modoLocal) {
