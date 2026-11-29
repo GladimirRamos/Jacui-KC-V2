@@ -128,7 +128,7 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.2.4"
+#define BLYNK_FIRMWARE_VERSION "0.2.5"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -1560,7 +1560,7 @@ while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
         queueLogf(manualValveCopy ? "Válvula Proporcional em Manual" : "Válvula Proporcional em Automático");
 
         ESP_LOGI(TAG_BLYNK, "Log reset enviado: %s", resetMsg);
-        imprimirDiagnosticoSistema();     // imprime o diagnóstico do sistema
+        //imprimirDiagnosticoSistema();     // imprime o diagnóstico do sistema usar só para DEBUG
 
 
         if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -1621,6 +1621,7 @@ void TaskRTC(void *pv)
   uint32_t lastRtcProgressMs = 0;
   static const uint8_t RTC_RECOVERY_READS = 3;
   uint8_t rtcRecoveryReads = 0;
+  bool rtcFalhaNotificada = false;  // evita enviar a mesma falha ao app a cada segundo
 
   for (;;) {
     markAlive(lastAliveRTC, millis());
@@ -1664,7 +1665,10 @@ void TaskRTC(void *pv)
 
           if (rtcSecondsStopped) {
             ESP_LOGI(TAG_RTC, "RTC travou no segundo: %u", rtcSecond);
-            queueLogf("RTC travou no segundo: %u", rtcSecond);
+            if (!rtcFalhaNotificada) {
+              queueLogf("RTC travou no segundo: %u", rtcSecond);
+              rtcFalhaNotificada = true;
+            }
           } else {
             ESP_LOGI(TAG_RTC, "RTC com ano inválido: %d", now.year());
           }
@@ -1673,6 +1677,8 @@ void TaskRTC(void *pv)
             gRun.rtcError = false;
             rtcRecoveryReads = 0;
             ESP_LOGI(TAG_RTC, "RTC recuperado após leituras consecutivas válidas");
+            queueLogf("RTC recuperado");
+            rtcFalhaNotificada = false;
           }
         } else {
           rtcRecoveryReads = 0;
@@ -1879,7 +1885,7 @@ void TaskIOControl(void *pv)
   PulseType ultimoPulsoNivel = PULSE_NONE;
   bool limitesNivelInvalidos = false;
   bool leituraNivelValida = false;
-  bool rtcFailsafeAtivado = false;  // Rastreia se failsafe foi ativado
+  uint32_t ultimoAvisoRtcAgendaMs = 0;
 
   for (;;) {
     markAlive(lastAliveIO, millis());
@@ -2125,13 +2131,16 @@ void TaskIOControl(void *pv)
     // Envia todas as alterações de bits feitas acima para o PCF8574 físico
     writeOutputPLC();
 
-    if (!inputCopy.modoLocal && sch.remotoOuAgenda == 0 && cmd.forcaDesliga) {
+    const bool comandoManualPermitido =
+      sch.remotoOuAgenda == 0 || (sch.remotoOuAgenda == 1 && rtcErrorCopy);
+
+    if (!inputCopy.modoLocal && comandoManualPermitido && cmd.forcaDesliga) {
       manualMotorSolicitadoLigado = false;
     }
 
     bool motorAutorizadoPorNivel = false;
     if (motorInputsInitialized && !inputCopy.modoLocal) {
-      if (sch.remotoOuAgenda == 0) {
+      if (comandoManualPermitido) {
         motorAutorizadoPorNivel = manualMotorSolicitadoLigado;
       } else if (sch.remotoOuAgenda == 1 && !rtcErrorCopy) {
         bool motorOffEsperado = false;
@@ -2189,36 +2198,14 @@ void TaskIOControl(void *pv)
     }
     nivelControleAtivoAnterior = nivelControleAtivo;
 
-    // FAILSAFE: Se RTC falha em modo agenda, muda para remoto
-    if (rtcErrorCopy && sch.remotoOuAgenda == 1 && !rtcFailsafeAtivado) {
-      rtcFailsafeAtivado = true;
-      ESP_LOGW(TAG_IO, "RTC indisponivel! Ativando failsafe: mudando para modo REMOTO");
-      queueLogf("RTC falhou! Sistema em modo REMOTO");
-      
-      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(100)) == pdTRUE) {
-        gSchedule.remotoOuAgenda = 0;  // Muda para remoto (0)
-        xSemaphoreGive(mtxData);
-      }
-      
-      // Salva a mudança na NVS
-      saveScheduleToNVS();
-    }
-    
-    // Se RTC recuperar, reseta flag para permitir voltar à agenda se necessário
-    if (!rtcErrorCopy && rtcFailsafeAtivado) {
-      rtcFailsafeAtivado = false;
-      ESP_LOGI(TAG_IO, "RTC recuperado. Failsafe desativado");
-      queueLogf("RTC normalizado. Failsafe desativado");
-    }
-
     // Se está em modo local, não comanda via APP/agenda abaixo
     if (inputCopy.modoLocal) {
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
 
-    // Modo manual APP
-    if (sch.remotoOuAgenda == 0) {
+    // Modo manual APP (também liberado em AGENDA enquanto o RTC estiver com falha)
+    if (comandoManualPermitido) {
       if (cmd.forcaLiga) {
         if (requestPulse(PULSE_LIGA, "APP", true)) {
           manualMotorSolicitadoLigado = true;
@@ -2251,8 +2238,11 @@ void TaskIOControl(void *pv)
 
       if (rtcErrorCopy ||
           !getScheduledMotorOff(sch, timeCopy, motorOffEsperado, diaAtivo, dentroHorario)) {
-        ESP_LOGW(TAG_IO, "RTC indisponivel ou horario invalido. Ignorando controle por agenda.");
-        vTaskDelay(pdMS_TO_TICKS(10000));
+        if (nowMs - ultimoAvisoRtcAgendaMs >= 10000UL) {
+          ESP_LOGW(TAG_IO, "RTC indisponivel ou horario invalido. Ignorando controle por agenda.");
+          ultimoAvisoRtcAgendaMs = nowMs;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
         continue;
       }
 
@@ -2719,7 +2709,11 @@ void TaskSupervisor(void *pv) {
             if ((now - alive.modbus)  >= 30000UL)  strncat(tasksTravadas, "Modbus! ",  sizeof(tasksTravadas) - strlen(tasksTravadas) - 1);
 
             // Envia para o log remoto/fila especificando o culpado exato
-            queueLogf("Supervisor timeout: %s", tasksTravadas);
+            static uint32_t ultimoLogSupervisorMs = 0;
+            if (ultimoLogSupervisorMs == 0 || (now - ultimoLogSupervisorMs) >= 10000UL) {
+              queueLogf("Supervisor timeout: %s", tasksTravadas);
+              ultimoLogSupervisorMs = now;
+            }
          }
 
          // 3. Atualização das variáveis globais de telemetria de forma segura
