@@ -128,7 +128,7 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.2.5"
+#define BLYNK_FIRMWARE_VERSION "0.2.6"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -1220,6 +1220,9 @@ void setup() {
   // Inicializa Serial Modbus/Hardware Secundário
   Serial1.begin(9600, SERIAL_8N1, 14, 27);
 
+  // UART2 somente TX para replicar os logs (RX=16, TX=17)
+  Serial2.begin(115200, SERIAL_8N1, 16, 17);
+
   // Se o Heap chegar a zero (falta de memória), o ESP32 vai reiniciar sozinho (Soft WDT ou Panic Core).
   LOG_HEAP(TAG_MAIN);
   ESP_LOGI(TAG_MAIN, "============================== SETUP CONCLUÍDO COM SUCESSO ==============================");
@@ -1457,7 +1460,10 @@ while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
     // 3. Concatena o texto original do log que veio da fila
     strncat(logComTimestamp, logMsg.text, sizeof(logComTimestamp) - strlen(logComTimestamp) - 1);
     
-    // 4. Envia para o pino virtual do Terminal/Log no Blynk (apenas se conectado)
+    // 4. Replica o log na UART2 (funciona mesmo sem Blynk conectado)
+    Serial2.println(logComTimestamp);
+
+    // 5. Envia para o pino virtual do Terminal/Log no Blynk (apenas se conectado)
     if (Blynk.connected()) {
         Blynk.virtualWrite(V45, logComTimestamp);
     }
@@ -1550,6 +1556,7 @@ while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
 
         // Log pós reset, envia mensagem ao Blynk e registra no log local
         Blynk.virtualWrite(V45, resetMsg); // Envia mensagem de motivo e quantidade de resets ao Blynk
+        Serial2.println(resetMsg);
         queueLogf("MOTOR STATUS:  %s", inputCopy.motorStatus ? "DESLIGADO" : "LIGADO");
 
         if (bloqueadoPorNivelLastReconcile) {
