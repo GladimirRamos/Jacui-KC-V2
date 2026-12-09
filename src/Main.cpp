@@ -2987,7 +2987,14 @@ void processPulseController() {
       output_PLC |= (1 << pulseBit);
       writeOutputPLC();
 
-      queueLogf("Pulso %s por %s", (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR", gPulseCtrl.reason);
+      char rtcTextCopy[64];
+      memset(rtcTextCopy, 0, sizeof(rtcTextCopy));
+      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
+        snprintf(rtcTextCopy, sizeof(rtcTextCopy), "%s", gTime.rtcText);
+        xSemaphoreGive(mtxData);
+      }
+
+      queueLogf("%s Pulso %s por %s", rtcTextCopy, (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR", gPulseCtrl.reason);
       ESP_LOGI(TAG_IO,
                "Pulso %s finalizado com sucesso. Motivo=%s",
                (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR",
