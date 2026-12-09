@@ -1460,7 +1460,8 @@ while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
     // 3. Concatena o texto original do log que veio da fila
     strncat(logComTimestamp, logMsg.text, sizeof(logComTimestamp) - strlen(logComTimestamp) - 1);
     
-    // 4. Replica o log na UART2 (funciona mesmo sem Blynk conectado)
+    // 4. Replica o log na UART0 (Serial) e UART2 (funciona mesmo sem Blynk conectado)
+    Serial.println(logComTimestamp);
     Serial2.println(logComTimestamp);
 
     // 5. Envia para o pino virtual do Terminal/Log no Blynk (apenas se conectado)
