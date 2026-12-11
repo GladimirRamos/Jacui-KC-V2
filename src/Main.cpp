@@ -83,10 +83,10 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
 
 #ifdef CONFIG_JACUI                    // HW DE TESTE EM BANCADA
   // 1ª Opção: Jacuí
-  uint8_t tempoStart          = 6;     // para dar tempo do wi-fi iniciar no roteador externo
+  uint8_t tempoStart          = 60;     // para dar tempo do wi-fi iniciar no roteador externo
   uint8_t calTemp             = 30;    // Ajuste de calibração da temperatura interna do ESP32 (diminuir sobe no app)
   uint8_t inputNivelSensorPin = 35;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
-  float   setCorrente         = 0.02f; // 1.2 A - Corrente média (A) abaixo da qual os relés 3 e 4 são ligados e válvula é fechada
+  float   setCorrente         = 20.0f; // 1.2 A - Corrente média (A) abaixo da qual os relés 3 e 4 são ligados e válvula é fechada
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL2WSHP95Ku"
   #define BLYNK_TEMPLATE_NAME          "Jacui KC V2"
@@ -127,10 +127,13 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
 
   //#define BLYNK_PRINT Serial
   //#define APP_DEBUG                    // Ativa mensagens de debug detalhadas do Blynk
-  //#define BLYNK_DEBUG_ALL            // Diagnóstico: mostra "Waiting:" / "Cmd skipped:" do sendCmd
+  //#define BLYNK_DEBUG_ALL              // Diagnóstico: mostra "Waiting:" / "Cmd skipped:" do sendCmd
 
-  #define BLYNK_TEMPLATE_ID            "TMPL2gukxx3FZ"
-  #define BLYNK_TEMPLATE_NAME          "PUMP KC V2 TESTE"
+  //#define BLYNK_TEMPLATE_ID            "TMPL2gukxx3FZ".      // ramos.gladimir@gmail.com
+  //#define BLYNK_TEMPLATE_NAME          "PUMP KC V2 TESTE"
+
+  #define BLYNK_TEMPLATE_ID              "TMPL2P11cGBsI" // rmtech
+  #define BLYNK_TEMPLATE_NAME            "LAB KC"
 
 #else
   // Caso você esqueça de selecionar um ambiente válido
@@ -2665,10 +2668,13 @@ void TaskModbus(void *pv) {
       }
     } else {
       // O ModbusError(err).toStr() converte o código hexadecimal em uma string legível (ex: "TIMEOUT")
-      ESP_LOGW(TAG_MODBUS, "Falha leitura RS-485. Erro: %s", (const char *)ModbusError(err));
+      //ESP_LOGW(TAG_MODBUS, "Falha leitura RS-485. Erro: %s", (const char *)ModbusError(err));
       
       // Envia log apenas na primeira vez que o erro ocorre
       if (!lastModbusError) {
+        // O ModbusError(err).toStr() converte o código hexadecimal em uma string legível (ex: "TIMEOUT")
+        ESP_LOGW(TAG_MODBUS, "Falha leitura RS-485. Erro: %s", (const char *)ModbusError(err));
+
         queueLogf("RS-485 em falha: %s", (const char *)ModbusError(err));
         lastModbusError = true;
       }
