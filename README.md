@@ -22,6 +22,8 @@ Firmware para ESP32 e controlador KinCony KC868-A6, desenvolvido para monitorar 
 
 O controle de nível, quando habilitado e autorizado pelo modo, solicita o desligamento abaixo do mínimo e a ligação acima do máximo. Ao desativá-lo com a agenda ativa, o firmware reconcilia o motor com o estado esperado pela agenda: **o motor pode ligar mesmo abaixo do nível mínimo**.
 
+Se uma solicitação de LIGAR da agenda for rejeitada ou falhar antes da escrita inicial no PCF, o firmware tenta novamente por cerca de 10 minutos, no máximo uma vez a cada 60 segundos e até 10 vezes. A repetição exige agenda válida pedindo LIGAR, leitura válida das entradas, controlador livre e nível permitido. Sair do modo agenda ou uma mudança para DESLIGAR cancela as tentativas; RTC indisponível ou nível bloqueado as suspende sem estender o prazo. O sucesso da escrita I²C encerra as tentativas, mas não confirma que o motor ligou. Uma falha de comunicação não garante que o PCF deixou de receber o comando; uma repetição pode produzir outro pulso.
+
 > **Atenção:** este firmware comanda equipamentos físicos. Antes de carregar ou testar, confirme as ligações, os limites de nível, a programação e os dispositivos de proteção independentes. A troca para modo local não cancela necessariamente um pulso já iniciado.
 
 Consulte o [fluxograma de pulsos](FLUXOGRAMA_PULSOS.txt) para detalhes da inicialização, reconciliação, controle de nível e sequência de pulsos.

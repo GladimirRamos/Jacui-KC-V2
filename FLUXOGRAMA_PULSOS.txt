@@ -168,6 +168,16 @@ Legenda:
   Na reconciliação bloqueada, cicloON é ajustado e a pendência é encerrada;
   o controle de nível da seção 4 pode solicitar LIGA acima do máximo.
 
+  Se uma solicitação LIGA da agenda for rejeitada ou abortada antes da
+  escrita inicial no PCF, permite até 10 novas tentativas, separadas por
+  pelo menos 60 s, durante aproximadamente 10 minutos após a falha.
+  Cada tentativa aguarda leitura válida das entradas, RTC válido, agenda
+  pedindo LIGA, nível permitido e controlador livre. Condições inválidas
+  não prolongam o prazo; sair da agenda ou ela passar a pedir DESLIGA
+  cancela as tentativas. A escrita inicial bem-sucedida encerra as
+  tentativas, sem confirmar o estado físico do motor. Uma falha de I2C
+  pode ser ambígua: uma repetição pode gerar outro pulso no equipamento.
+
   ATENÇÃO: ao desativar o controle de nível, a agenda reconcilia novamente.
   Se esperar motor ligado e a entrada indicar motor desligado, pode enviar
   LIGA mesmo com o nível abaixo do mínimo.
