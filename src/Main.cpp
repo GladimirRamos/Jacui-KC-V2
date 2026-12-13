@@ -84,7 +84,7 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
 #ifdef CONFIG_JACUI                    // HW DE TESTE EM BANCADA
   // 1ª Opção: Jacuí
   uint8_t tempoStart          = 60;    // para dar tempo do wi-fi iniciar no roteador externo
-  uint8_t calTemp             = 30;    // Ajuste de calibração da temperatura interna do ESP32 (diminuir sobe no app)
+  uint8_t calTemp             = 34;    // Ajuste de calibração da temperatura interna do ESP32 (diminuir sobe no app)
   uint8_t inputNivelSensorPin = 35;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
   float   setCorrente         = -1.0f; // 1.2 A - Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
