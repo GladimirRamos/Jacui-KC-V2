@@ -449,18 +449,21 @@ struct PulseController {
   bool appCommand;
   bool floatLevelCommand;
   bool agendaLiga;
+  bool agendaDesliga;
   bool agendaRetry;
   PulseType pendingType;
   char pendingReason[24];
   bool pendingAppCommand;
   bool pendingAgendaLiga;
+  bool pendingAgendaDesliga;
 };
 
 PulseController gPulseCtrl = {};
 AgendaPulseRetry gAgendaPulseRetry;
+AgendaPulseRetry gAgendaDesligaRetry;
 
 static void startPulseNow(PulseType type, const char *motivo, bool appCommand,
-                          bool agendaLiga, bool agendaRetry) {
+                          bool agendaLiga, bool agendaRetry, bool agendaDesliga = false) {
   gPulseCtrl.type = type;
   gPulseCtrl.step = PULSE_VALIDATING;
   gPulseCtrl.startedAt = xTaskGetTickCount();
@@ -468,6 +471,7 @@ static void startPulseNow(PulseType type, const char *motivo, bool appCommand,
   gPulseCtrl.appCommand = appCommand;
   gPulseCtrl.floatLevelCommand = false;
   gPulseCtrl.agendaLiga = agendaLiga;
+  gPulseCtrl.agendaDesliga = agendaDesliga;
   gPulseCtrl.agendaRetry = agendaRetry;
   strncpy(gPulseCtrl.reason, (motivo && motivo[0] != '\0') ? motivo : "local", sizeof(gPulseCtrl.reason) - 1);
   gPulseCtrl.reason[sizeof(gPulseCtrl.reason) - 1] = '\0';
@@ -486,6 +490,7 @@ static void tryStartPendingPulse() {
   PulseType nextType = gPulseCtrl.pendingType;
   bool nextAppCommand = gPulseCtrl.pendingAppCommand;
   bool nextAgendaLiga = gPulseCtrl.pendingAgendaLiga;
+  bool nextAgendaDesliga = gPulseCtrl.pendingAgendaDesliga;
   char nextReason[24];
   strncpy(nextReason, gPulseCtrl.pendingReason, sizeof(nextReason) - 1);
   nextReason[sizeof(nextReason) - 1] = '\0';
@@ -494,12 +499,13 @@ static void tryStartPendingPulse() {
   gPulseCtrl.pendingReason[0] = '\0';
   gPulseCtrl.pendingAppCommand = false;
   gPulseCtrl.pendingAgendaLiga = false;
+  gPulseCtrl.pendingAgendaDesliga = false;
 
   ESP_LOGI(TAG_IO,
            "Executando pulso pendente: %s (%s)",
            (nextType == PULSE_LIGA) ? "LIGAR" : "DESLIGAR",
            nextReason);
-  startPulseNow(nextType, nextReason, nextAppCommand, nextAgendaLiga, false);
+  startPulseNow(nextType, nextReason, nextAppCommand, nextAgendaLiga, false, nextAgendaDesliga);
 }
 
 static void scheduleAgendaLigaRetry() {
@@ -509,8 +515,24 @@ static void scheduleAgendaLigaRetry() {
   }
 }
 
+static void scheduleAgendaDesligaRetry() {
+  if (!gAgendaDesligaRetry.active()) {
+    gAgendaDesligaRetry.begin(millis());
+    ESP_LOGW(TAG_IO, "DESLIGAR da agenda falhou; novas tentativas por ate 10 minutos");
+  }
+}
+
+static void scheduleAgendaRetryIfNeeded(bool agendaLiga, bool agendaDesliga) {
+  if (agendaLiga) {
+    scheduleAgendaLigaRetry();
+  } else if (agendaDesliga) {
+    scheduleAgendaDesligaRetry();
+  }
+}
+
 static bool requestPulse(PulseType type, const char *motivo, bool appCommand,
-                         bool agendaLiga = false, bool agendaRetry = false) {
+                         bool agendaLiga = false, bool agendaRetry = false,
+                         bool agendaDesliga = false) {
   if (type == PULSE_NONE) {
     return false;
   }
@@ -520,6 +542,7 @@ static bool requestPulse(PulseType type, const char *motivo, bool appCommand,
       gPulseCtrl.pendingType = type;
       gPulseCtrl.pendingAppCommand = appCommand;
       gPulseCtrl.pendingAgendaLiga = agendaLiga;
+      gPulseCtrl.pendingAgendaDesliga = agendaDesliga;
       strncpy(gPulseCtrl.pendingReason,
               (motivo && motivo[0] != '\0') ? motivo : "local",
               sizeof(gPulseCtrl.pendingReason) - 1);
@@ -537,13 +560,11 @@ static bool requestPulse(PulseType type, const char *motivo, bool appCommand,
              gPulseCtrl.reason,
              (gPulseCtrl.pendingType == PULSE_LIGA) ? "LIGAR" : "DESLIGAR",
              (type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
-    if (agendaLiga) {
-      scheduleAgendaLigaRetry();
-    }
+    scheduleAgendaRetryIfNeeded(agendaLiga, agendaDesliga);
     return false;
   }
 
-  startPulseNow(type, motivo, appCommand, agendaLiga, agendaRetry);
+  startPulseNow(type, motivo, appCommand, agendaLiga, agendaRetry, agendaDesliga);
   return true;
 }
 
@@ -2238,7 +2259,25 @@ void TaskIOControl(void *pv)
       ESP_LOGI(TAG_IO, "Novas tentativas de LIGAR canceladas: agenda nao solicita LIGAR");
     }
 
+    if (gAgendaDesligaRetry.active() &&
+        (!retryAgendaAtiva || (retryAgendaValida && !retryMotorOff) ||
+         (motorInputsInitialized && inputCopy.motorStatus))) {
+      gAgendaDesligaRetry.cancel();
+      ESP_LOGI(TAG_IO, "Novas tentativas de DESLIGAR canceladas: agenda nao solicita DESLIGAR ou motor ja desligado");
+    }
+
     if (gPulseCtrl.agendaRetry && gPulseCtrl.step == PULSE_VALIDATING &&
+        gPulseCtrl.type == PULSE_DESLIGA &&
+        (!gAgendaDesligaRetry.active() || !retryAgendaValida || !entradasValidas)) {
+      ESP_LOGW(TAG_IO, "Nova tentativa de DESLIGAR cancelada: condicoes da agenda invalidas");
+      gPulseCtrl.type = PULSE_NONE;
+      gPulseCtrl.step = PULSE_IDLE;
+      gPulseCtrl.agendaRetry = false;
+      tryStartPendingPulse();
+    }
+
+    if (gPulseCtrl.agendaRetry && gPulseCtrl.step == PULSE_VALIDATING &&
+        gPulseCtrl.type == PULSE_LIGA &&
         (!gAgendaPulseRetry.active() || !retryAgendaValida || !retryNivelPermitido ||
          !entradasValidas)) {
       ESP_LOGW(TAG_IO, "Nova tentativa de LIGAR cancelada: condicoes da agenda ou nivel invalidas");
@@ -2252,6 +2291,12 @@ void TaskIOControl(void *pv)
         !(gPulseCtrl.agendaRetry && gPulseCtrl.step == PULSE_VALIDATING)) {
       gAgendaPulseRetry.cancel();
       ESP_LOGE(TAG_IO, "Novas tentativas de LIGAR da agenda encerradas apos 10 minutos");
+    }
+
+    if (gAgendaDesligaRetry.expired(millis()) &&
+        !(gPulseCtrl.agendaRetry && gPulseCtrl.step == PULSE_VALIDATING)) {
+      gAgendaDesligaRetry.cancel();
+      ESP_LOGE(TAG_IO, "Novas tentativas de DESLIGAR da agenda encerradas apos 10 minutos");
     }
 
     // Processa pulsos sem bloquear a task de I/O.
@@ -2344,7 +2389,8 @@ void TaskIOControl(void *pv)
 
           if (!bloqueadoPorNivel) {
             PulseType comando = motorOffEsperado ? PULSE_DESLIGA : PULSE_LIGA;
-            if (!requestPulse(comando, "entrada agenda", false, comando == PULSE_LIGA)) {
+            if (!requestPulse(comando, "entrada agenda", false, comando == PULSE_LIGA, false,
+                              comando == PULSE_DESLIGA)) {
               ESP_LOGW(TAG_IO, "Nao foi possivel solicitar pulso ao entrar em AGENDA");
               vTaskDelay(pdMS_TO_TICKS(50));
               continue;
@@ -2370,10 +2416,19 @@ void TaskIOControl(void *pv)
         requestPulse(PULSE_LIGA, "agendamento", false, true, true);
       }
 
+      uint8_t desligaSlot = gAgendaDesligaRetry.dueSlot(retryNow);
+      if (desligaSlot && motorOffEsperado && entradaLida &&
+          gPulseCtrl.step == PULSE_IDLE && gPulseCtrl.pendingType == PULSE_NONE) {
+        gAgendaDesligaRetry.markAttempt(desligaSlot, retryNow);
+        ESP_LOGI(TAG_IO, "Nova tentativa de DESLIGAR da agenda: janela %u de 10",
+                 (unsigned)desligaSlot);
+        requestPulse(PULSE_DESLIGA, "agendamento", false, false, true, true);
+      }
+
       if (motorOffEsperado) {
         // Dentro do horário: DESLIGA
         for (; cicloOFF < 1; cicloOFF++) {
-          pulseDesliga("agendamento");
+          requestPulse(PULSE_DESLIGA, "agendamento", false, false, false, true);
           cicloON = 0;
           ESP_LOGI(TAG_IO, "Pulso DESLIGAR solicitado por agendamento");
         }
@@ -2989,29 +3044,41 @@ void processPulseController() {
       ESP_LOGW(TAG_IO,
                "Timeout de estabilizacao I2C. Pulso %s cancelado.",
                (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
-      if (gPulseCtrl.agendaLiga) {
-        scheduleAgendaLigaRetry();
-      }
+      scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
       gPulseCtrl.type = PULSE_NONE;
       gPulseCtrl.step = PULSE_IDLE;
       tryStartPendingPulse();
       return;
     }
 
+    // Mutex ocupado por outra task não indica barramento travado: só falha após esgotar as tentativas.
     bool barramentoOk = false;
-    if (xSemaphoreTake(mtxI2C, pdMS_TO_TICKS(20)) == pdTRUE) {
-      byte bytesRecebidos = Wire.requestFrom(0x68, 1);
-      xSemaphoreGive(mtxI2C);
-      barramentoOk = (bytesRecebidos > 0);
+    bool mutexObtido = false;
+    for (uint8_t tentativa = 0; tentativa < 3 && !barramentoOk; tentativa++) {
+      if (xSemaphoreTake(mtxI2C, pdMS_TO_TICKS(100)) == pdTRUE) {
+        mutexObtido = true;
+        byte bytesRecebidos = Wire.requestFrom(0x68, 1);
+        xSemaphoreGive(mtxI2C);
+        barramentoOk = (bytesRecebidos > 0);
+      }
+      if (!barramentoOk && tentativa < 2) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+      }
     }
 
     if (!barramentoOk) {
-      ESP_LOGE(TAG_IO,
-               "### FALHA CRÍTICA: BARRAMENTO TRAVADO. PULSO %s ABORTADO! ###",
-               (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
-      if (gPulseCtrl.agendaLiga) {
-        scheduleAgendaLigaRetry();
+      if (mutexObtido) {
+        ESP_LOGE(TAG_IO,
+                 "### FALHA CRÍTICA: DS1307 SEM RESPOSTA NO I2C. PULSO %s ABORTADO! ###",
+                 (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
+      } else {
+        TaskHandle_t dono = xSemaphoreGetMutexHolder(mtxI2C);
+        ESP_LOGE(TAG_IO,
+                 "### FALHA: MUTEX I2C OCUPADO (%s). PULSO %s ABORTADO! ###",
+                 dono ? pcTaskGetName(dono) : "desconhecido",
+                 (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
       }
+      scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
       gPulseCtrl.type = PULSE_NONE;
       gPulseCtrl.step = PULSE_IDLE;
       tryStartPendingPulse();
@@ -3038,9 +3105,7 @@ void processPulseController() {
         output_PLC |= (1 << pulseBit);
         ESP_LOGE(TAG_IO, "Falha ao enviar pulso %s; comando nao salvo",
                  (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
-        if (gPulseCtrl.agendaLiga) {
-          scheduleAgendaLigaRetry();
-        }
+        scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
         gPulseCtrl.type = PULSE_NONE;
         gPulseCtrl.step = PULSE_IDLE;
         tryStartPendingPulse();
@@ -3053,6 +3118,10 @@ void processPulseController() {
       if (gPulseCtrl.agendaLiga && gAgendaPulseRetry.active()) {
         gAgendaPulseRetry.cancel();
         ESP_LOGI(TAG_IO, "LIGAR da agenda aceito pelo PCF; novas tentativas encerradas");
+      }
+      if (gPulseCtrl.agendaDesliga && gAgendaDesligaRetry.active()) {
+        gAgendaDesligaRetry.cancel();
+        ESP_LOGI(TAG_IO, "DESLIGAR da agenda aceito pelo PCF; novas tentativas encerradas");
       }
 
       if (salvarComandoApp) {
