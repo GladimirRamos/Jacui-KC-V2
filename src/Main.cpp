@@ -79,6 +79,8 @@ a fila pode estar cheia ou a conexão pode cair antes de a fila ser processada e
 
 Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme status de bloquearValvula (sensor de corrente)
 
+Inverter o sensor de nível da boia do Levante
+
 *************************************************************/
 
 #ifdef CONFIG_JACUI                    // HW DE TESTE EM BANCADA
@@ -86,6 +88,8 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
   uint8_t tempoStart          = 60;    // para dar tempo do wi-fi iniciar no roteador externo
   uint8_t calTemp             = 34;    // Ajuste de calibração da temperatura interna do ESP32 (diminuir sobe no app)
   uint8_t inputNivelSensorPin = 35;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
+  uint8_t voutValveMin        = 0;     // Valor mínimo de saída da válvula
+  uint8_t voutValveMax        = 100;   // Valor máximo de saída da válvula
   float   setCorrente         = -1.0f; // 1.2 A - Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL2WSHP95Ku"
@@ -96,6 +100,8 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
   uint8_t tempoStart          = 60;    // para dar tempo do wi-fi iniciar no roteador externo
   uint8_t calTemp             = 30;    // Ajuste de calibração da temperatura interna do ESP32
   uint8_t inputNivelSensorPin = 36;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
+  uint8_t voutValveMin        = 100;   // Valor mínimo de saída da válvula (invertida a leitura do sensor boia)
+  uint8_t voutValveMax        =   0;   // Valor máximo de saída da válvula
   float   setCorrente         = 30.0f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL21lPiXGc6"
@@ -106,6 +112,8 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
   uint8_t tempoStart          = 60;    // para dar tempo do wi-fi iniciar no roteador externo
   uint8_t calTemp             = 15;    // Ajuste de calibração da temperatura interna do ESP32
   uint8_t inputNivelSensorPin = 35;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
+  uint8_t voutValveMin        = 0;     // Valor mínimo de saída da válvula
+  uint8_t voutValveMax        = 100;   // Valor máximo de saída da válvula
   float   setCorrente         = 20.0f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL24-0ulxu"
@@ -116,7 +124,10 @@ Desliga Relé 4 colocando em nível lógico ALTO (1 = Desligado), conforme statu
   uint8_t tempoStart          = 6;    // para dar tempo do wi-fi iniciar no roteador externo
   uint8_t calTemp             = 30;    // Ajuste de calibração da temperatura interna do ESP32
   uint8_t inputNivelSensorPin = 35;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
+  uint8_t voutValveMin        = 0;     // Valor mínimo de saída da válvula
+  uint8_t voutValveMax        = 100;   // Valor máximo de saída da válvula
   float   setCorrente         = 0.02f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
+  
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
 
   // sem  BLYNK_HEARTBEAT definido     // timeout de queda = 58s, ping ao servidor a cada 40s
@@ -3002,7 +3013,7 @@ int outputValve(int nivelRaw, int nivelEscalonado, bool forcarZero)
 
   // Compartilha o último valor aplicado ao DAC em escala percentual (0 a 100), para enviar ao Blynk.
   if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(10)) == pdTRUE) {
-    VoutValve = forcarZero ? 0 : constrain(map(dacValue, 0, 127, 0, 100), 0, 100);
+    VoutValve = forcarZero ? 0 : constrain(map(dacValue, 0, 127, voutValveMin, voutValveMax), 0, 100);
     xSemaphoreGive(mtxData);
   } else {
     ESP_LOGW(TAG_IO, "Timeout ao atualizar VoutValve");
