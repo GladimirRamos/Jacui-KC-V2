@@ -101,7 +101,7 @@ Inverter o sensor de nível da boia do Levante
   uint8_t calTemp             = 30;    // Ajuste de calibração da temperatura interna do ESP32
   uint8_t inputNivelSensorPin = 36;    // Leitura analógica no sensor de nível, GPIO36=IN1, GPIO39=IN2, GPIO34=IN3, GPIO35=IN4
   uint8_t voutValveMin        = 100;   // Valor mínimo de saída da válvula (invertida a leitura do sensor boia)
-  uint8_t voutValveMax        =   0;   // Valor máximo de saída da válvula
+  uint8_t voutValveMax        = 0;     // Valor máximo de saída da válvula, ver linha 2081
   float   setCorrente         = 30.0f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL21lPiXGc6"
@@ -2077,8 +2077,9 @@ void TaskIOControl(void *pv)
       // 3. Aplica o constrain para travar o ruído dentro dos limites estabelecidos
       int leituraTratada = constrain(nivelRaw, minSensorNivel, maxSensorNivel);
 
-      // 4. Mapeia usando a nova escala calibrada (Retorna de 0 a 100 - de forma inversamente proporcional) 
-      int nivelEscalonado = map(leituraTratada, minSensorNivel, maxSensorNivel, 100, 0);
+      // 4. Mapeia a leitura calibrada entre voutValveMax e voutValveMin, conforme o perfil ativo.
+      int nivelEscalonado = map(leituraTratada, minSensorNivel, maxSensorNivel, voutValveMax, voutValveMin);
+      //int nivelEscalonado = map(leituraTratada, minSensorNivel, maxSensorNivel, 100, 0);
 
       // 4.1 Aplica media movel de amostras e escreve no DAC (GPIO26) de forma inversa.
       // Quanto maior o nivel, menor a saida DAC, chama a função a cada 200ms.
@@ -3013,7 +3014,7 @@ int outputValve(int nivelRaw, int nivelEscalonado, bool forcarZero)
 
   // Compartilha o último valor aplicado ao DAC em escala percentual (0 a 100), para enviar ao Blynk.
   if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(10)) == pdTRUE) {
-    VoutValve = forcarZero ? 0 : constrain(map(dacValue, 0, 127, voutValveMin, voutValveMax), 0, 100);
+    VoutValve = forcarZero ? 0 : constrain(map(dacValue, 0, 127, 0, 100), 0, 100);
     xSemaphoreGive(mtxData);
   } else {
     ESP_LOGW(TAG_IO, "Timeout ao atualizar VoutValve");
