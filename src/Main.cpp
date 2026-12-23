@@ -152,7 +152,7 @@ Inverter o sensor de nível da boia do Levante
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.2.7"
+#define BLYNK_FIRMWARE_VERSION "0.2.8"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -174,6 +174,7 @@ Inverter o sensor de nível da boia do Levante
 #include <stdarg.h>
 #include <string.h>
 #include "AgendaPulseRetry.h"
+#include "FloatLevelDelay.h"
 
 // =====================================================
 // TAGs esp_log
@@ -601,6 +602,7 @@ void pulseDesliga(const char *motivo, bool appCommand = false);
 void processPulseController();
 void FloatLevelSensorControl(int nivelMedido, bool motorDesligado,
                              uint8_t nivelMin, uint8_t nivelMax,
+                             bool nivelMinConfirmado, bool nivelMaxConfirmado,
                              PulseType &ultimoPulsoNivel);
 
 void queueLogf(const char *fmt, ...);
@@ -1909,14 +1911,22 @@ static bool getScheduledMotorOff(const ScheduleData &schedule,
   return true;
 }
 
+static void cancelarEsperaNivel(FloatLevelDelay &atraso, const char *nivel)
+{
+  if (atraso.reset()) {
+    queueLogf("Espera por nível %s cancelada", nivel);
+  }
+}
+
 void FloatLevelSensorControl(int nivelMedido, bool motorDesligado,
                              uint8_t nivelMin, uint8_t nivelMax,
+                             bool nivelMinConfirmado, bool nivelMaxConfirmado,
                              PulseType &ultimoPulsoNivel)
 {
   PulseType necessario = PULSE_NONE;
-  if (nivelMedido < nivelMin && !motorDesligado) {
+  if (nivelMedido < nivelMin && !motorDesligado && nivelMinConfirmado) {
     necessario = PULSE_DESLIGA;
-  } else if (nivelMedido > nivelMax && motorDesligado) {
+  } else if (nivelMedido > nivelMax && motorDesligado && nivelMaxConfirmado) {
     necessario = PULSE_LIGA;
   }
 
@@ -1930,7 +1940,7 @@ void FloatLevelSensorControl(int nivelMedido, bool motorDesligado,
     return;
   }
 
-  if (requestPulse(necessario, necessario == PULSE_DESLIGA ? "nivel minimo" : "nivel maximo", false)) {
+  if (requestPulse(necessario, necessario == PULSE_DESLIGA ? "nível mínimo" : "nível máximo", false)) {
     gPulseCtrl.floatLevelCommand = true;
     ultimoPulsoNivel = necessario;
     ESP_LOGI(TAG_IO, "Controle de nivel: nivel=%d minimo=%u maximo=%u, pulso %s solicitado",
@@ -1953,6 +1963,8 @@ void TaskIOControl(void *pv)
   bool agendaReconcilePending = false;
   bool manualMotorSolicitadoLigado = !ultimoComandoMotorOff;
   PulseType ultimoPulsoNivel = PULSE_NONE;
+  FloatLevelDelay atrasoNivelMin;
+  FloatLevelDelay atrasoNivelMax;
   bool limitesNivelInvalidos = false;
   bool leituraNivelValida = false;
   bool entradasValidas = false;
@@ -1996,6 +2008,8 @@ void TaskIOControl(void *pv)
       xSemaphoreGive(mtxData);
     } else {
       ESP_LOGW(TAG_IO, "Timeout ao copiar dados compartilhados");
+      cancelarEsperaNivel(atrasoNivelMin, "MÍN");
+      cancelarEsperaNivel(atrasoNivelMax, "MÁX");
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
@@ -2237,8 +2251,33 @@ void TaskIOControl(void *pv)
     } else {
       limitesNivelInvalidos = false;
     }
+    bool nivelMinConfirmado = false;
+    bool nivelMaxConfirmado = false;
     if (!controleNivelPermitido) {
       ultimoPulsoNivel = PULSE_NONE;
+      cancelarEsperaNivel(atrasoNivelMin, "MÍN");
+      cancelarEsperaNivel(atrasoNivelMax, "MÁX");
+    } else if (entradaLida) {
+      bool iniciouEsperaMin = false;
+      bool iniciouEsperaMax = false;
+      bool condicaoNivelMin = nivelMedido < nivelMin && !inputCopy.motorStatus;
+      bool condicaoNivelMax = nivelMedido > nivelMax && inputCopy.motorStatus;
+      if (!condicaoNivelMin) {
+        cancelarEsperaNivel(atrasoNivelMin, "MÍN");
+      }
+      if (!condicaoNivelMax) {
+        cancelarEsperaNivel(atrasoNivelMax, "MÁX");
+      }
+      nivelMinConfirmado = atrasoNivelMin.update(
+        condicaoNivelMin, nowMs, iniciouEsperaMin);
+      nivelMaxConfirmado = atrasoNivelMax.update(
+        condicaoNivelMax, nowMs, iniciouEsperaMax);
+      if (iniciouEsperaMin) {
+        queueLogf("Nível MÍN atingido, temporizando!");
+      }
+      if (iniciouEsperaMax) {
+        queueLogf("Nível MÁX atingido, temporizando!");
+      }
     }
 
     // Cancela um pulso de nivel ainda em validacao se o comando deixar de ser valido.
@@ -2466,7 +2505,8 @@ void TaskIOControl(void *pv)
 
     if (controleNivelPermitido && entradaLida) {
       FloatLevelSensorControl(nivelMedido, inputCopy.motorStatus,
-                              nivelMin, nivelMax, ultimoPulsoNivel);
+                              nivelMin, nivelMax, nivelMinConfirmado,
+                              nivelMaxConfirmado, ultimoPulsoNivel);
     }
 
     vTaskDelay(pdMS_TO_TICKS(50));

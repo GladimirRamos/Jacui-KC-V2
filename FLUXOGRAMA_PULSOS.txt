@@ -196,18 +196,24 @@ Legenda:
 
   Com controle permitido e nova leitura de entrada:
 
-     Nível < mínimo E motor ligado? ---- SIM --> solicita DESLIGA
+     Nível < mínimo E motor ligado por 60 s? ---- SIM --> solicita DESLIGA
                 |
                NÃO
                 v
-     Nível > máximo E motor desligado? -- SIM --> solicita LIGA
+     Nível > máximo E motor desligado por 60 s? -- SIM --> solicita LIGA
                 |
                NÃO
                 v
      Não solicita pulso de nível
 
   Os limites são estritos: igualdade com mínimo ou máximo não solicita
-  pulso. O controlador deve estar livre e sem pendência; ultimoPulsoNivel
+  pulso. A contagem reinicia se a condição mudar, a leitura for inválida
+  ou o controle deixar de ser permitido. A espera não bloqueia a task
+  nem atrasa comandos do APP ou da agenda.
+  Ao iniciar cada espera, uma mensagem de nível mínimo ou máximo é
+  adicionada à fila de logs. Se a espera for cancelada antes da
+  confirmação, outra mensagem é adicionada à fila.
+  O controlador deve estar livre e sem pendência; ultimoPulsoNivel
   evita repetir o mesmo comando enquanto a condição persistir.
 
   Durante PULSE_VALIDATING, um pulso de nível é cancelado se o controle
