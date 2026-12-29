@@ -10,6 +10,38 @@ Legenda:
   MODO REMOTO:     entrada IN2 = 0; remotoOuAgenda = 0 (MANUAL APP)
                    ou 1 (AGENDA).
 
+0. PARADA POR FALTA DE FASE
+---------------------------
+
+  Se phaseLossExtern ou phaseLossDetected indicar falta de fase:
+    - cancela LIGAR pendente ou em andamento e bloqueia novos LIGAR;
+    - em modo remoto, solicita um pulso DESLIGA e muda para MANUAL APP;
+    - salva MANUAL APP e o comando DESLIGAR na NVS; se falhar, registra
+      a falha e tenta salvar novamente, bloqueando comandos enquanto isso;
+    - se estava em AGENDA antes da falta externa, retorna para AGENDA
+      quando phaseLossExtern normaliza por 3 s; a reconciliação pode
+      ligar o motor.
+
+  O retorno é cancelado se o operador selecionar MANUAL APP, acionar
+  LIGAR/DESLIGAR ou mudar para LOCAL durante a ocorrência. Se a falta for
+  somente pelo Modbus, ou se já estava em MANUAL APP, não há retorno
+  automático. A leitura externa precisa ser válida para confirmar retorno.
+  Se phaseLossDetected ainda indicar falta, AGENDA é selecionada, mas os
+  pulsos permanecem bloqueados até essa indicação normalizar.
+
+  O retorno à agenda é salvo na NVS somente após ambas as indicações
+  normalizarem; falha ao salvar bloqueia a reconciliação e gera aviso.
+  Se MANUAL APP tiver sido salvo, um reinício antes de salvar o retorno
+  deixa o sistema em MANUAL APP.
+
+  Em LOCAL, não solicita o pulso de parada por fase. Falha de comunicação
+  I2C pode impedir o pulso: o firmware registra o erro, mas uma escrita
+  bem-sucedida não confirma que o motor desligou. Não há retentativa
+  automática do pulso de parada por fase na mesma ocorrência.
+  Pulsos LIGAR exigem leitura válida do PCF. A indisponibilidade Modbus,
+  por si só, não os bloqueia; uma falta de fase já detectada pelo Modbus
+  continua bloqueando até sua normalização ser confirmada.
+
 
 1. INICIALIZAÇÃO E RESTAURAÇÃO DO MOTOR
 ---------------------------------------
@@ -56,7 +88,8 @@ Legenda:
                    v
              Segue execução
 
-  A restauração inicial é avaliada uma vez, na primeira leitura válida.
+  A restauração inicial aguarda leitura válida do PCF e ausência de falta
+  de fase detectada.
   Quando bloqueada por nível, a restauração inicial não permanece pendente;
   o controle automático de nível ainda pode atuar conforme a seção 4.
 

@@ -152,7 +152,7 @@ Inverter o sensor de nível da boia do Levante
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.3.0"
+#define BLYNK_FIRMWARE_VERSION "0.3.1"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -177,6 +177,7 @@ Inverter o sensor de nível da boia do Levante
 #include "FloatLevelDelay.h"
 #include "PhaseLossDebounce.h"
 #include "PhaseVoltageMonitor.h"
+#include "PhaseAgendaRestore.h"
 
 // =====================================================
 // TAGs esp_log
@@ -322,6 +323,7 @@ struct CommandData {
   bool requestSetRTC;
   bool requestRestart;
   int rele5;
+  uint32_t operatorRevision;
 };
 
 struct ModbusData {
@@ -467,11 +469,14 @@ struct PulseController {
   bool agendaLiga;
   bool agendaDesliga;
   bool agendaRetry;
+  bool phaseStopCommand;
+  bool releaseErrorReported;
   PulseType pendingType;
   char pendingReason[24];
   bool pendingAppCommand;
   bool pendingAgendaLiga;
   bool pendingAgendaDesliga;
+  bool pendingPhaseStopCommand;
 };
 
 PulseController gPulseCtrl = {};
@@ -479,7 +484,8 @@ AgendaPulseRetry gAgendaPulseRetry;
 AgendaPulseRetry gAgendaDesligaRetry;
 
 static void startPulseNow(PulseType type, const char *motivo, bool appCommand,
-                          bool agendaLiga, bool agendaRetry, bool agendaDesliga = false) {
+                          bool agendaLiga, bool agendaRetry, bool agendaDesliga = false,
+                          bool phaseStopCommand = false) {
   gPulseCtrl.type = type;
   gPulseCtrl.step = PULSE_VALIDATING;
   gPulseCtrl.startedAt = xTaskGetTickCount();
@@ -489,6 +495,8 @@ static void startPulseNow(PulseType type, const char *motivo, bool appCommand,
   gPulseCtrl.agendaLiga = agendaLiga;
   gPulseCtrl.agendaDesliga = agendaDesliga;
   gPulseCtrl.agendaRetry = agendaRetry;
+  gPulseCtrl.phaseStopCommand = phaseStopCommand;
+  gPulseCtrl.releaseErrorReported = false;
   strncpy(gPulseCtrl.reason, (motivo && motivo[0] != '\0') ? motivo : "local", sizeof(gPulseCtrl.reason) - 1);
   gPulseCtrl.reason[sizeof(gPulseCtrl.reason) - 1] = '\0';
 
@@ -507,6 +515,7 @@ static void tryStartPendingPulse() {
   bool nextAppCommand = gPulseCtrl.pendingAppCommand;
   bool nextAgendaLiga = gPulseCtrl.pendingAgendaLiga;
   bool nextAgendaDesliga = gPulseCtrl.pendingAgendaDesliga;
+  bool nextPhaseStopCommand = gPulseCtrl.pendingPhaseStopCommand;
   char nextReason[24];
   strncpy(nextReason, gPulseCtrl.pendingReason, sizeof(nextReason) - 1);
   nextReason[sizeof(nextReason) - 1] = '\0';
@@ -516,12 +525,14 @@ static void tryStartPendingPulse() {
   gPulseCtrl.pendingAppCommand = false;
   gPulseCtrl.pendingAgendaLiga = false;
   gPulseCtrl.pendingAgendaDesliga = false;
+  gPulseCtrl.pendingPhaseStopCommand = false;
 
   ESP_LOGI(TAG_IO,
            "Executando pulso pendente: %s (%s)",
            (nextType == PULSE_LIGA) ? "LIGAR" : "DESLIGAR",
            nextReason);
-  startPulseNow(nextType, nextReason, nextAppCommand, nextAgendaLiga, false, nextAgendaDesliga);
+  startPulseNow(nextType, nextReason, nextAppCommand, nextAgendaLiga, false, nextAgendaDesliga,
+                nextPhaseStopCommand);
 }
 
 static void scheduleAgendaLigaRetry() {
@@ -548,7 +559,7 @@ static void scheduleAgendaRetryIfNeeded(bool agendaLiga, bool agendaDesliga) {
 
 static bool requestPulse(PulseType type, const char *motivo, bool appCommand,
                          bool agendaLiga = false, bool agendaRetry = false,
-                         bool agendaDesliga = false) {
+                         bool agendaDesliga = false, bool phaseStopCommand = false) {
   if (type == PULSE_NONE) {
     return false;
   }
@@ -559,6 +570,7 @@ static bool requestPulse(PulseType type, const char *motivo, bool appCommand,
       gPulseCtrl.pendingAppCommand = appCommand;
       gPulseCtrl.pendingAgendaLiga = agendaLiga;
       gPulseCtrl.pendingAgendaDesliga = agendaDesliga;
+      gPulseCtrl.pendingPhaseStopCommand = phaseStopCommand;
       strncpy(gPulseCtrl.pendingReason,
               (motivo && motivo[0] != '\0') ? motivo : "local",
               sizeof(gPulseCtrl.pendingReason) - 1);
@@ -580,7 +592,7 @@ static bool requestPulse(PulseType type, const char *motivo, bool appCommand,
     return false;
   }
 
-  startPulseNow(type, motivo, appCommand, agendaLiga, agendaRetry, agendaDesliga);
+  startPulseNow(type, motivo, appCommand, agendaLiga, agendaRetry, agendaDesliga, phaseStopCommand);
   return true;
 }
 
@@ -603,7 +615,7 @@ void sendHeartbeatPulse();
 bool writeOutputPLC();
 void pulseLiga(const char *motivo, bool appCommand = false);
 void pulseDesliga(const char *motivo, bool appCommand = false);
-void processPulseController();
+void processPulseController(bool entradasValidas);
 void FloatLevelSensorControl(int nivelMedido, bool motorDesligado,
                              uint8_t nivelMin, uint8_t nivelMax,
                              bool nivelMinConfirmado, bool nivelMaxConfirmado,
@@ -1413,6 +1425,7 @@ void TaskBlynk(void *pv)
                         case BTN_MANUAL:
                             if (botoes[i].valorAtual == 1) {
                               gSchedule.remotoOuAgenda = 0;
+                              gCmd.operatorRevision++;
                               xSemaphoreGive(mtxData);
                               saveModoToNVS();
                               queueLogf("Modo MANUAL APP");
@@ -1423,10 +1436,16 @@ void TaskBlynk(void *pv)
 
                         case BTN_AGENDA:
                             if (botoes[i].valorAtual == 1) {
-                              gSchedule.remotoOuAgenda = 1;
-                              xSemaphoreGive(mtxData);
-                              saveModoToNVS();
-                              queueLogf("Modo AGENDA");
+                              if (gInputs.phaseLossExtern || gModbus.phaseLossDetected) {
+                                xSemaphoreGive(mtxData);
+                                queueLogf("Modo AGENDA bloqueado por falta de fase");
+                              } else {
+                                gSchedule.remotoOuAgenda = 1;
+                                gCmd.operatorRevision++;
+                                xSemaphoreGive(mtxData);
+                                saveModoToNVS();
+                                queueLogf("Modo AGENDA");
+                              }
                             } else {
                               xSemaphoreGive(mtxData);
                             }
@@ -1458,6 +1477,7 @@ void TaskBlynk(void *pv)
                         case BTN_LIGA:
                             if (botoes[i].valorAtual == 1) {
                               gCmd.forcaLiga = true;
+                              gCmd.operatorRevision++;
                               xSemaphoreGive(mtxData);
                               //queueLogf("Comando LIGAR");
                               // trava RTC no modo de espera para que o WDT reinicie o sistema
@@ -1470,6 +1490,7 @@ void TaskBlynk(void *pv)
                         case BTN_DESLIGA:
                             if (botoes[i].valorAtual == 1) {
                               gCmd.forcaDesliga = true;
+                              gCmd.operatorRevision++;
                               xSemaphoreGive(mtxData);
                               //queueLogf("Comando DESLIGAR");
                               // destrava RTC
@@ -1922,6 +1943,40 @@ static void cancelarEsperaNivel(FloatLevelDelay &atraso, const char *nivel)
   }
 }
 
+static bool salvarParadaFaseNaNVS()
+{
+  Preferences phasePreferences;
+  if (!phasePreferences.begin("my-app", false)) {
+    ESP_LOGE(TAG_NVS, "Falha ao abrir NVS para parada por falta de fase");
+    return false;
+  }
+  size_t motorBytes = phasePreferences.putBool("MemMotorState", true);
+  size_t modoBytes = phasePreferences.putUInt("RemotoOuAgenda", 0);
+  phasePreferences.end();
+  if (motorBytes == 0 || modoBytes == 0) {
+    ESP_LOGE(TAG_NVS, "Falha ao salvar parada e modo manual por falta de fase");
+    return false;
+  }
+  ultimoComandoMotorOff = true;
+  return true;
+}
+
+static bool salvarRetornoAgendaNaNVS()
+{
+  Preferences phasePreferences;
+  if (!phasePreferences.begin("my-app", false)) {
+    ESP_LOGE(TAG_NVS, "Falha ao abrir NVS para retorno da agenda");
+    return false;
+  }
+  size_t modoBytes = phasePreferences.putUInt("RemotoOuAgenda", 1);
+  phasePreferences.end();
+  if (modoBytes == 0) {
+    ESP_LOGE(TAG_NVS, "Falha ao salvar retorno da agenda");
+    return false;
+  }
+  return true;
+}
+
 void FloatLevelSensorControl(int nivelMedido, bool motorDesligado,
                              uint8_t nivelMin, uint8_t nivelMax,
                              bool nivelMinConfirmado, bool nivelMaxConfirmado,
@@ -1974,6 +2029,16 @@ void TaskIOControl(void *pv)
   bool entradasValidas = false;
   bool lastPhaseLossExtern = false;
   PhaseLossDebounce phaseLossDebounce;
+  bool phaseStopRequested = false;
+  bool phaseEventHandled = false;
+  bool phaseStopPersistPending = false;
+  uint32_t lastPhasePersistAttempt = 0;
+  PhaseAgendaRestore phaseAgendaRestore;
+  bool phaseAgendaPersistPending = false;
+  bool phaseAgendaCancelPending = false;
+  uint32_t phaseAgendaOperatorRevision = 0;
+  uint32_t phaseAgendaCancelRevision = 0;
+  uint32_t lastAgendaPersistAttempt = 0;
   uint32_t ultimoAvisoRtcAgendaMs = 0;
 
   for (;;) {
@@ -2138,7 +2203,9 @@ void TaskIOControl(void *pv)
                  in.motorStatus ? "DESLIGADO" : "LIGADO",
                  in.modoLocal ? "LOCAL" : "APP");
 
-        if (startupMotorReconcilePending) {
+        if (startupMotorReconcilePending &&
+            (in.modoLocal ||
+             (!in.phaseLossExtern && !mbCopy.phaseLossDetected))) {
           if (in.modoLocal) {
             startupMotorReconcilePending = false;
             ESP_LOGI(TAG_IO, "Inicializacao em modo LOCAL; restauracao remota do motor ignorada");
@@ -2195,6 +2262,214 @@ void TaskIOControl(void *pv)
       }
     }
 
+    bool phaseFault = inputCopy.phaseLossExtern || mbCopy.phaseLossDetected;
+    bool wasPhaseAgendaRestored = phaseAgendaRestore.restored();
+    bool phaseAgendaReady = phaseAgendaRestore.observe(
+      phaseFault, inputCopy.phaseLossExtern, entradasValidas && motorInputsInitialized,
+      inputCopy.modoLocal, sch.remotoOuAgenda == 1, cmd.operatorRevision);
+    if (wasPhaseAgendaRestored && !phaseAgendaRestore.restored() &&
+        (phaseFault || phaseAgendaRestore.cancelled())) {
+      phaseAgendaPersistPending = false;
+      if (phaseAgendaRestore.cancelled()) {
+        phaseAgendaCancelPending = true;
+        phaseAgendaCancelRevision = cmd.operatorRevision;
+        agendaReconcilePending = false;
+      }
+    }
+    if (phaseAgendaPersistPending && entradasValidas && inputCopy.modoLocal) {
+      phaseAgendaPersistPending = false;
+      phaseAgendaCancelPending = true;
+      phaseAgendaCancelRevision = cmd.operatorRevision;
+      agendaReconcilePending = false;
+      phaseAgendaRestore.cancel();
+    }
+    if (!phaseFault) {
+      phaseStopRequested = false;
+      phaseEventHandled = false;
+    }
+
+    if (motorInputsInitialized && (inputCopy.modoLocal || !entradasValidas)) {
+      if (gPulseCtrl.pendingPhaseStopCommand) {
+        gPulseCtrl.pendingType = PULSE_NONE;
+        gPulseCtrl.pendingReason[0] = '\0';
+        gPulseCtrl.pendingAppCommand = false;
+        gPulseCtrl.pendingAgendaLiga = false;
+        gPulseCtrl.pendingAgendaDesliga = false;
+        gPulseCtrl.pendingPhaseStopCommand = false;
+        phaseStopRequested = false;
+      }
+      if (gPulseCtrl.phaseStopCommand && gPulseCtrl.step != PULSE_IDLE) {
+        if (gPulseCtrl.step == PULSE_ACTIVE) {
+          output_PLC |= (1 << 1);
+          if (!writeOutputPLC()) {
+            ESP_LOGE(TAG_IO, "Falha ao interromper pulso de parada com modo desconhecido ou LOCAL");
+          }
+        }
+        gPulseCtrl.type = PULSE_NONE;
+        gPulseCtrl.step = PULSE_IDLE;
+        gPulseCtrl.phaseStopCommand = false;
+        phaseStopRequested = false;
+        ESP_LOGW(TAG_IO, "Pulso de parada por fase cancelado: modo desconhecido ou LOCAL");
+      }
+    }
+
+    if (phaseFault) {
+      gAgendaPulseRetry.cancel();
+      gAgendaDesligaRetry.cancel();
+      if (gPulseCtrl.pendingType == PULSE_LIGA) {
+        gPulseCtrl.pendingType = PULSE_NONE;
+        gPulseCtrl.pendingReason[0] = '\0';
+        gPulseCtrl.pendingAppCommand = false;
+        gPulseCtrl.pendingAgendaLiga = false;
+        gPulseCtrl.pendingAgendaDesliga = false;
+        gPulseCtrl.pendingPhaseStopCommand = false;
+        ESP_LOGW(TAG_IO, "Pulso LIGAR pendente cancelado por falta de fase");
+      }
+      if (gPulseCtrl.type == PULSE_LIGA && gPulseCtrl.step != PULSE_IDLE) {
+        if (gPulseCtrl.step == PULSE_ACTIVE) {
+          output_PLC |= (1 << 0);
+          if (!writeOutputPLC()) {
+            ESP_LOGE(TAG_IO, "Falha ao interromper pulso LIGAR por falta de fase");
+          }
+        }
+        gPulseCtrl.type = PULSE_NONE;
+        gPulseCtrl.step = PULSE_IDLE;
+        gPulseCtrl.floatLevelCommand = false;
+        gPulseCtrl.agendaLiga = false;
+        gPulseCtrl.agendaRetry = false;
+        ESP_LOGW(TAG_IO, "Pulso LIGAR cancelado por falta de fase");
+        tryStartPendingPulse();
+      }
+
+      if (motorInputsInitialized && entradasValidas && !inputCopy.modoLocal) {
+        manualMotorSolicitadoLigado = false;
+        startupMotorReconcilePending = false;
+        if (!phaseEventHandled) {
+          phaseStopPersistPending = true;
+          lastPhasePersistAttempt = millis() - 5000UL;
+          phaseEventHandled = true;
+        }
+        if (!phaseStopRequested) {
+          if (gPulseCtrl.type == PULSE_DESLIGA && gPulseCtrl.step != PULSE_IDLE) {
+            gPulseCtrl.phaseStopCommand = true;
+            phaseStopRequested = true;
+          } else if (requestPulse(PULSE_DESLIGA, "falta de fase", false, false, false,
+                                  false, true)) {
+            phaseStopRequested = true;
+          }
+          if (phaseStopRequested) {
+            queueLogf("Parada solicitada por falta de fase");
+          }
+        }
+        if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
+          gInputs.phaseLossExtern = inputCopy.phaseLossExtern;
+          if (gSchedule.remotoOuAgenda != 0 && !phaseAgendaRestore.restored()) {
+            gSchedule.remotoOuAgenda = 0;
+            phaseStopPersistPending = true;
+            lastPhasePersistAttempt = millis() - 5000UL;
+          }
+          sch.remotoOuAgenda = gSchedule.remotoOuAgenda;
+          xSemaphoreGive(mtxData);
+        } else {
+          ESP_LOGW(TAG_IO, "Timeout ao selecionar MANUAL APP por falta de fase");
+        }
+        if (cmd.forcaLiga) {
+          queueLogf("Comando LIGAR ignorado: falta de fase");
+        }
+      }
+    }
+
+    if (phaseStopPersistPending && millis() - lastPhasePersistAttempt >= 5000UL) {
+      lastPhasePersistAttempt = millis();
+      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(100)) == pdTRUE) {
+        gSchedule.remotoOuAgenda = 0;
+        sch.remotoOuAgenda = 0;
+        phaseStopPersistPending = !salvarParadaFaseNaNVS();
+        xSemaphoreGive(mtxData);
+        if (phaseStopPersistPending) {
+          queueLogf("Falha ao salvar parada por falta de fase");
+        } else {
+          queueLogf("Modo MANUAL APP: parada por falta de fase");
+        }
+      } else {
+        ESP_LOGW(TAG_NVS, "Timeout ao salvar parada por falta de fase");
+      }
+    }
+    if (!phaseFault && phaseStopPersistPending && cmd.forcaLiga) {
+      queueLogf("Comando LIGAR ignorado: parada ainda não salva");
+    }
+
+    if (phaseAgendaCancelPending) {
+      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
+        bool newerAgendaCommand = !inputCopy.modoLocal &&
+          gCmd.operatorRevision != phaseAgendaCancelRevision &&
+          gSchedule.remotoOuAgenda == 1 && !cmd.forcaLiga && !cmd.forcaDesliga &&
+          !gCmd.forcaLiga && !gCmd.forcaDesliga;
+        if (!newerAgendaCommand) {
+          gSchedule.remotoOuAgenda = 0;
+        }
+        sch.remotoOuAgenda = gSchedule.remotoOuAgenda;
+        agendaReconcilePending = newerAgendaCommand;
+        phaseAgendaCancelPending = false;
+        xSemaphoreGive(mtxData);
+        queueLogf("Retorno automático à agenda cancelado");
+      } else {
+        ESP_LOGW(TAG_IO, "Timeout ao cancelar retorno da agenda");
+      }
+    }
+
+    if (phaseAgendaReady && !phaseStopPersistPending && !phaseAgendaCancelPending) {
+      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (gCmd.operatorRevision == cmd.operatorRevision) {
+          gSchedule.remotoOuAgenda = 1;
+          sch.remotoOuAgenda = 1;
+          phaseAgendaRestore.markRestored();
+          phaseAgendaOperatorRevision = cmd.operatorRevision;
+          phaseAgendaPersistPending = true;
+          lastAgendaPersistAttempt = millis() - 5000UL;
+          agendaReconcilePending = true;
+        } else {
+          phaseAgendaRestore.cancel();
+        }
+        xSemaphoreGive(mtxData);
+        if (phaseAgendaRestore.restored()) {
+          queueLogf("Retorno automático ao modo AGENDA");
+        }
+      } else {
+        ESP_LOGW(TAG_IO, "Timeout ao retornar ao modo AGENDA");
+      }
+    }
+
+    if (phaseAgendaPersistPending && !phaseFault && entradasValidas &&
+        !inputCopy.modoLocal && millis() - lastAgendaPersistAttempt >= 5000UL) {
+      lastAgendaPersistAttempt = millis();
+      bool phaseAgendaSaveFailed = false;
+      if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (gCmd.operatorRevision != phaseAgendaOperatorRevision ||
+            gSchedule.remotoOuAgenda != 1) {
+          if (cmd.forcaLiga || cmd.forcaDesliga || gCmd.forcaLiga || gCmd.forcaDesliga) {
+            gSchedule.remotoOuAgenda = 0;
+            sch.remotoOuAgenda = 0;
+          }
+          phaseAgendaPersistPending = false;
+          agendaReconcilePending = gSchedule.remotoOuAgenda == 1;
+          phaseAgendaRestore.cancel();
+        } else if (!gInputs.phaseLossExtern && !gModbus.phaseLossDetected) {
+          phaseAgendaPersistPending = !salvarRetornoAgendaNaNVS();
+          if (phaseAgendaPersistPending) {
+            ESP_LOGE(TAG_NVS, "Retorno da agenda ainda não foi salvo");
+            phaseAgendaSaveFailed = true;
+          }
+        }
+        xSemaphoreGive(mtxData);
+      } else {
+        ESP_LOGW(TAG_NVS, "Timeout ao salvar retorno da agenda");
+      }
+      if (phaseAgendaSaveFailed) {
+        queueLogf("Falha ao salvar retorno da agenda");
+      }
+    }
+
     // --- CONTROLE DOS RELÉS POR CORRENTE (SUPERVISOR INTEGRADO) ---
     if (mbCopy.status == 0x00) { // Sensor OK
       if (bloquearValvula) {
@@ -2231,6 +2506,15 @@ void TaskIOControl(void *pv)
 
     // Envia todas as alterações de bits feitas acima para o PCF8574 físico
     writeOutputPLC();
+
+    if (phaseFault || phaseStopPersistPending || phaseAgendaPersistPending ||
+        phaseAgendaCancelPending) {
+      cancelarEsperaNivel(atrasoNivelMin, "MÍN");
+      cancelarEsperaNivel(atrasoNivelMax, "MÁX");
+      processPulseController(entradasValidas);
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
 
     const bool comandoManualPermitido =
       sch.remotoOuAgenda == 0 || (sch.remotoOuAgenda == 1 && rtcErrorCopy);
@@ -2364,7 +2648,7 @@ void TaskIOControl(void *pv)
     }
 
     // Processa pulsos sem bloquear a task de I/O.
-    processPulseController();
+    processPulseController(entradasValidas);
 
     if (!motorInputsInitialized) {
       vTaskDelay(pdMS_TO_TICKS(50));
@@ -2775,7 +3059,6 @@ void TaskModbus(void *pv) {
       mb.pR   = reg[6] / 1000.0f;
       mb.pS   = reg[7] / 1000.0f;
       mb.pT   = reg[8] / 1000.0f;
-
       bool previousPhaseLoss = phaseVoltageMonitor.detected();
       mb.phaseLossDetected = phaseVoltageMonitor.update(mb.vR, mb.vS, mb.vT, millis());
       if (mb.phaseLossDetected != previousPhaseLoss) {
@@ -3112,7 +3395,7 @@ int outputValve(int nivelRaw, int nivelEscalonado, bool forcarZero)
 }
 
 
-void processPulseController() {
+void processPulseController(bool entradasValidas) {
   if (gPulseCtrl.step == PULSE_IDLE || gPulseCtrl.type == PULSE_NONE) {
     return;
   }
@@ -3125,6 +3408,9 @@ void processPulseController() {
                "Timeout de estabilizacao I2C. Pulso %s cancelado.",
                (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
       scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
+      if (gPulseCtrl.phaseStopCommand) {
+        queueLogf("Falha na parada por falta de fase: timeout I2C");
+      }
       gPulseCtrl.type = PULSE_NONE;
       gPulseCtrl.step = PULSE_IDLE;
       tryStartPendingPulse();
@@ -3159,6 +3445,9 @@ void processPulseController() {
                  (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
       }
       scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
+      if (gPulseCtrl.phaseStopCommand) {
+        queueLogf("Falha na parada por falta de fase: I2C indisponível");
+      }
       gPulseCtrl.type = PULSE_NONE;
       gPulseCtrl.step = PULSE_IDLE;
       tryStartPendingPulse();
@@ -3166,6 +3455,32 @@ void processPulseController() {
     }
 
     if ((nowTick - gPulseCtrl.startedAt) >= pdMS_TO_TICKS(2000)) {
+      if (gPulseCtrl.type == PULSE_LIGA) {
+        bool phaseBlocked = true;
+        if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
+          phaseBlocked = !entradasValidas || gInputs.phaseLossExtern ||
+                         gModbus.phaseLossDetected;
+          xSemaphoreGive(mtxData);
+        } else {
+          ESP_LOGW(TAG_IO, "Timeout ao verificar fases; pulso LIGAR cancelado");
+        }
+        if (phaseBlocked) {
+          if (gPulseCtrl.pendingType == PULSE_LIGA) {
+            gPulseCtrl.pendingType = PULSE_NONE;
+            gPulseCtrl.pendingReason[0] = '\0';
+            gPulseCtrl.pendingAppCommand = false;
+            gPulseCtrl.pendingAgendaLiga = false;
+            gPulseCtrl.pendingAgendaDesliga = false;
+            gPulseCtrl.pendingPhaseStopCommand = false;
+          }
+          ESP_LOGW(TAG_IO, "Pulso LIGAR cancelado: falta de fase ou entradas PCF indisponiveis");
+          scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
+          gPulseCtrl.type = PULSE_NONE;
+          gPulseCtrl.step = PULSE_IDLE;
+          tryStartPendingPulse();
+          return;
+        }
+      }
       bool salvarComandoApp = false;
       if (gPulseCtrl.appCommand) {
         if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) != pdTRUE) {
@@ -3186,6 +3501,9 @@ void processPulseController() {
         ESP_LOGE(TAG_IO, "Falha ao enviar pulso %s; comando nao salvo",
                  (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR");
         scheduleAgendaRetryIfNeeded(gPulseCtrl.agendaLiga, gPulseCtrl.agendaDesliga);
+        if (gPulseCtrl.phaseStopCommand) {
+          queueLogf("Falha ao enviar parada por falta de fase");
+        }
         gPulseCtrl.type = PULSE_NONE;
         gPulseCtrl.step = PULSE_IDLE;
         tryStartPendingPulse();
@@ -3228,7 +3546,13 @@ void processPulseController() {
     if ((nowTick - gPulseCtrl.pulseAt) >= pdMS_TO_TICKS(1000)) {
       uint8_t pulseBit = (gPulseCtrl.type == PULSE_LIGA) ? 0 : 1;
       output_PLC |= (1 << pulseBit);
-      writeOutputPLC();
+      if (!writeOutputPLC()) {
+        if (!gPulseCtrl.releaseErrorReported) {
+          queueLogf("Falha ao finalizar pulso %s", gPulseCtrl.type == PULSE_LIGA ? "LIGAR" : "DESLIGAR");
+          gPulseCtrl.releaseErrorReported = true;
+        }
+        return;
+      }
 
       queueLogf("Pulso %s por %s", (gPulseCtrl.type == PULSE_LIGA) ? "LIGAR" : "DESLIGAR", gPulseCtrl.reason);
       ESP_LOGI(TAG_IO,
@@ -3448,19 +3772,26 @@ void saveScheduleToNVS()
 
 void saveModoToNVS()
 {
-  int modo = 0;
-
-  if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(100)) == pdTRUE) {
-    modo = gSchedule.remotoOuAgenda;
-    xSemaphoreGive(mtxData);
-  } else {
+  if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(100)) != pdTRUE) {
     ESP_LOGW(TAG_NVS, "Timeout ao copiar modo para salvar NVS");
     return;
   }
 
-  preferences.begin("my-app", false);
-  preferences.putUInt("RemotoOuAgenda", modo);
-  preferences.end();
+  int modo = gSchedule.remotoOuAgenda;
+  Preferences modePreferences;
+  if (!modePreferences.begin("my-app", false)) {
+    xSemaphoreGive(mtxData);
+    ESP_LOGE(TAG_NVS, "Falha ao abrir NVS para salvar modo");
+    return;
+  }
+  size_t bytesWritten = modePreferences.putUInt("RemotoOuAgenda", modo);
+  modePreferences.end();
+  xSemaphoreGive(mtxData);
+
+  if (bytesWritten == 0) {
+    ESP_LOGE(TAG_NVS, "Falha ao salvar modo na NVS");
+    return;
+  }
 
   ESP_LOGI(TAG_NVS, "Modo salvo NVS: %d", modo);
 }
