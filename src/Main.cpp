@@ -152,7 +152,7 @@ Inverter o sensor de nível da boia do Levante
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.2.8"
+#define BLYNK_FIRMWARE_VERSION "0.3.0"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -175,6 +175,7 @@ Inverter o sensor de nível da boia do Levante
 #include <string.h>
 #include "AgendaPulseRetry.h"
 #include "FloatLevelDelay.h"
+#include "PhaseLossDebounce.h"
 
 // =====================================================
 // TAGs esp_log
@@ -304,6 +305,7 @@ struct InputData {
   uint8_t raw;
   bool motorStatus;    // true = motor desligado
   bool modoLocal;      // true = modo local
+  bool phaseLossExtern; // true = falta de fase no quadro
 };
 
 struct ScheduleData {
@@ -1968,6 +1970,8 @@ void TaskIOControl(void *pv)
   bool limitesNivelInvalidos = false;
   bool leituraNivelValida = false;
   bool entradasValidas = false;
+  bool lastPhaseLossExtern = false;
+  PhaseLossDebounce phaseLossDebounce;
   uint32_t ultimoAvisoRtcAgendaMs = 0;
 
   for (;;) {
@@ -2055,6 +2059,12 @@ void TaskIOControl(void *pv)
         in.raw          = inputPCF;
         in.motorStatus  = inputPCF & (1 << 0); // IN1
         in.modoLocal    = inputPCF & (1 << 1); // IN2
+        in.phaseLossExtern = phaseLossDebounce.update(!(inputPCF & (1 << 2)), millis()); // IN3
+        if (in.phaseLossExtern != lastPhaseLossExtern) {
+          queueLogf(in.phaseLossExtern ? "Falta de fase no quadro!" :
+                                        "Fases normalizadas no quadro");
+          lastPhaseLossExtern = in.phaseLossExtern;
+        }
         inputCopy = in;
         bloquearValvula =
           mbCopy.status == 0x00 &&
@@ -2176,6 +2186,7 @@ void TaskIOControl(void *pv)
       } else {
         entradasValidas = false;
         leituraNivelValida = false;
+        phaseLossDebounce.cancelPending();
         if (i2cLockAcquired) {
           ESP_LOGW(TAG_IO, "Falha ao ler PCF8574 de entrada");
         }
