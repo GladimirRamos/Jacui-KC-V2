@@ -176,6 +176,7 @@ Inverter o sensor de nível da boia do Levante
 #include "AgendaPulseRetry.h"
 #include "FloatLevelDelay.h"
 #include "PhaseLossDebounce.h"
+#include "PhaseVoltageMonitor.h"
 
 // =====================================================
 // TAGs esp_log
@@ -337,6 +338,7 @@ struct ModbusData {
   float pT;
 
   uint16_t status;
+  bool phaseLossDetected;
 };
 
 struct RuntimeData {
@@ -2731,8 +2733,10 @@ void TaskModbus(void *pv) {
   //ESP_LOGI(TAG_MODBUS, "RS-485 iniciado em Serial1 RX=14 TX=27 baud=9600 slave=1");
 
   static bool lastModbusError = false;  // Rastreia o estado anterior do erro
+  PhaseVoltageMonitor phaseVoltageMonitor;
 
   for (;;) {
+    TickType_t cycleStart = xTaskGetTickCount();
     markAlive(lastAliveModbus, millis());
 
     // Executa a requisição síncrona (bloqueia apenas esta Task até responder ou dar timeout)
@@ -2745,6 +2749,9 @@ void TaskModbus(void *pv) {
     
     // Obtém o código de erro retornado pela eModbus
     Error err = response.getError();
+    if (err == SUCCESS && (response.size() != 21 || response[2] != 18)) {
+      err = PACKET_LENGTH_ERROR;
+    }
     mb.status = err;
 
     if (err == SUCCESS) {
@@ -2769,6 +2776,13 @@ void TaskModbus(void *pv) {
       mb.pS   = reg[7] / 1000.0f;
       mb.pT   = reg[8] / 1000.0f;
 
+      bool previousPhaseLoss = phaseVoltageMonitor.detected();
+      mb.phaseLossDetected = phaseVoltageMonitor.update(mb.vR, mb.vS, mb.vT, millis());
+      if (mb.phaseLossDetected != previousPhaseLoss) {
+        queueLogf(mb.phaseLossDetected ? "Falta de fase detectada pelo sistema!" :
+                                        "Fases normalizadas no sistema");
+      }
+
       // imprime os valores lidos no log para monitoramento
       /*
       ESP_LOGI(TAG_MODBUS,
@@ -2785,6 +2799,8 @@ void TaskModbus(void *pv) {
         lastModbusError = false;
       }
     } else {
+      phaseVoltageMonitor.cancelPending();
+      mb.phaseLossDetected = phaseVoltageMonitor.detected();
       // O ModbusError(err).toStr() converte o código hexadecimal em uma string legível (ex: "TIMEOUT")
       //ESP_LOGW(TAG_MODBUS, "Falha leitura RS-485. Erro: %s", (const char *)ModbusError(err));
       
@@ -2806,8 +2822,9 @@ void TaskModbus(void *pv) {
       ESP_LOGW(TAG_MODBUS, "Timeout ao gravar dados Modbus compartilhados");
     }
 
-    // Intervalo de tempo entre as leituras (essencial para evitar estouro de Watchdog no Core 0)
-    vTaskDelay(pdMS_TO_TICKS(1000)); 
+    TickType_t elapsed = xTaskGetTickCount() - cycleStart;
+    TickType_t period = pdMS_TO_TICKS(200);
+    vTaskDelay(elapsed < period ? period - elapsed : 1);
   }
 }
 
