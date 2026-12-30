@@ -18,16 +18,18 @@ Legenda:
     - em modo remoto, solicita um pulso DESLIGA e muda para MANUAL APP;
     - salva MANUAL APP e o comando DESLIGAR na NVS; se falhar, registra
       a falha e tenta salvar novamente, bloqueando comandos enquanto isso;
-    - se estava em AGENDA antes da falta externa, retorna para AGENDA
-      quando phaseLossExtern normaliza por 3 s; a reconciliação pode
-      ligar o motor.
+    - se estava em AGENDA antes da falta, retorna para AGENDA quando
+      phaseLossExtern e phaseLossDetected estiverem false; a reconciliação
+      pode ligar o motor.
+
+  enable_phaseLossDetected habilita o monitor de tensão Modbus em cada
+  perfil. Se false, phaseLossDetected permanece false, inclusive em falhas
+  de comunicação. O sensor externo phaseLossExtern continua independente.
 
   O retorno é cancelado se o operador selecionar MANUAL APP, acionar
-  LIGAR/DESLIGAR ou mudar para LOCAL durante a ocorrência. Se a falta for
-  somente pelo Modbus, ou se já estava em MANUAL APP, não há retorno
-  automático. A leitura externa precisa ser válida para confirmar retorno.
-  Se phaseLossDetected ainda indicar falta, AGENDA é selecionada, mas os
-  pulsos permanecem bloqueados até essa indicação normalizar.
+  LIGAR/DESLIGAR ou mudar para LOCAL durante a ocorrência. Se já estava
+  em MANUAL APP, não há retorno automático. A leitura externa precisa ser
+  válida para confirmar retorno.
 
   O retorno à agenda é salvo na NVS somente após ambas as indicações
   normalizarem; falha ao salvar bloqueia a reconciliação e gera aviso.

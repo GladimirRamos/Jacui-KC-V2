@@ -91,6 +91,7 @@ Inverter o sensor de nível da boia do Levante
   uint8_t voutValveMin        = 0;     // Valor mínimo de saída da válvula
   uint8_t voutValveMax        = 100;   // Valor máximo de saída da válvula
   float   setCorrente         = -1.0f; // 1.2 A - Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
+  const bool enable_phaseLossDetected = true; // Monitor de tensão Modbus, true usa o monitor JSY MK 333G, caso contrário ignora a perda de fase
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL2WSHP95Ku"
   #define BLYNK_TEMPLATE_NAME          "Jacui KC V2"
@@ -103,6 +104,7 @@ Inverter o sensor de nível da boia do Levante
   uint8_t voutValveMin        = 100;   // Valor mínimo de saída da válvula (invertida a leitura do sensor boia)
   uint8_t voutValveMax        = 0;     // Valor máximo de saída da válvula, ver linha 2081
   float   setCorrente         = 30.0f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
+  const bool enable_phaseLossDetected = true; // Monitor de tensão Modbus, true usa o monitor JSY MK 333G, caso contrário ignora a perda de fase
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL21lPiXGc6"
   #define BLYNK_TEMPLATE_NAME          "Bomba Levante KC"
@@ -115,6 +117,7 @@ Inverter o sensor de nível da boia do Levante
   uint8_t voutValveMin        = 0;     // Valor mínimo de saída da válvula
   uint8_t voutValveMax        = 100;   // Valor máximo de saída da válvula
   float   setCorrente         = 20.0f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
+  const bool enable_phaseLossDetected = true; // Monitor de tensão Modbus, true usa o monitor JSY MK 333G, caso contrário ignora a perda de fase
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
   #define BLYNK_TEMPLATE_ID            "TMPL24-0ulxu"
   #define BLYNK_TEMPLATE_NAME          "Bomba Coqueiro"
@@ -127,7 +130,8 @@ Inverter o sensor de nível da boia do Levante
   uint8_t voutValveMin        = 0;     // Valor mínimo de saída da válvula
   uint8_t voutValveMax        = 100;   // Valor máximo de saída da válvula
   float   setCorrente         = 0.02f; // Corrente média (A) abaixo da qual o relé 4 é ligado e válvula é fechada
-  
+  const bool enable_phaseLossDetected = true; // Monitor de tensão Modbus, true usa o monitor JSY MK 333G, caso contrário ignora a perda de fase
+
   #define BLYNK_HEARTBEAT 10           // timeout de queda = 28s, ping ao servidor a cada 10s
 
   // sem  BLYNK_HEARTBEAT definido     // timeout de queda = 58s, ping ao servidor a cada 40s
@@ -152,7 +156,7 @@ Inverter o sensor de nível da boia do Levante
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.3.1"
+#define BLYNK_FIRMWARE_VERSION "0.3.2"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -2265,7 +2269,7 @@ void TaskIOControl(void *pv)
     bool phaseFault = inputCopy.phaseLossExtern || mbCopy.phaseLossDetected;
     bool wasPhaseAgendaRestored = phaseAgendaRestore.restored();
     bool phaseAgendaReady = phaseAgendaRestore.observe(
-      phaseFault, inputCopy.phaseLossExtern, entradasValidas && motorInputsInitialized,
+      phaseFault, entradasValidas && motorInputsInitialized,
       inputCopy.modoLocal, sch.remotoOuAgenda == 1, cmd.operatorRevision);
     if (wasPhaseAgendaRestored && !phaseAgendaRestore.restored() &&
         (phaseFault || phaseAgendaRestore.cancelled())) {
@@ -2420,7 +2424,9 @@ void TaskIOControl(void *pv)
 
     if (phaseAgendaReady && !phaseStopPersistPending && !phaseAgendaCancelPending) {
       if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
-        if (gCmd.operatorRevision == cmd.operatorRevision) {
+        if (gCmd.operatorRevision != cmd.operatorRevision) {
+          phaseAgendaRestore.cancel();
+        } else if (!gInputs.phaseLossExtern && !gModbus.phaseLossDetected) {
           gSchedule.remotoOuAgenda = 1;
           sch.remotoOuAgenda = 1;
           phaseAgendaRestore.markRestored();
@@ -2428,8 +2434,6 @@ void TaskIOControl(void *pv)
           phaseAgendaPersistPending = true;
           lastAgendaPersistAttempt = millis() - 5000UL;
           agendaReconcilePending = true;
-        } else {
-          phaseAgendaRestore.cancel();
         }
         xSemaphoreGive(mtxData);
         if (phaseAgendaRestore.restored()) {
@@ -3059,11 +3063,13 @@ void TaskModbus(void *pv) {
       mb.pR   = reg[6] / 1000.0f;
       mb.pS   = reg[7] / 1000.0f;
       mb.pT   = reg[8] / 1000.0f;
-      bool previousPhaseLoss = phaseVoltageMonitor.detected();
-      mb.phaseLossDetected = phaseVoltageMonitor.update(mb.vR, mb.vS, mb.vT, millis());
-      if (mb.phaseLossDetected != previousPhaseLoss) {
-        queueLogf(mb.phaseLossDetected ? "Falta de fase detectada pelo sistema!" :
-                                        "Fases normalizadas no sistema");
+      if (enable_phaseLossDetected) {
+        bool previousPhaseLoss = phaseVoltageMonitor.detected();
+        mb.phaseLossDetected = phaseVoltageMonitor.update(mb.vR, mb.vS, mb.vT, millis());
+        if (mb.phaseLossDetected != previousPhaseLoss) {
+          queueLogf(mb.phaseLossDetected ? "Falta de fase detectada pelo sistema!" :
+                                          "Fases normalizadas no sistema");
+        }
       }
 
       // imprime os valores lidos no log para monitoramento
@@ -3082,8 +3088,10 @@ void TaskModbus(void *pv) {
         lastModbusError = false;
       }
     } else {
-      phaseVoltageMonitor.cancelPending();
-      mb.phaseLossDetected = phaseVoltageMonitor.detected();
+      if (enable_phaseLossDetected) {
+        phaseVoltageMonitor.cancelPending();
+        mb.phaseLossDetected = phaseVoltageMonitor.detected();
+      }
       // O ModbusError(err).toStr() converte o código hexadecimal em uma string legível (ex: "TIMEOUT")
       //ESP_LOGW(TAG_MODBUS, "Falha leitura RS-485. Erro: %s", (const char *)ModbusError(err));
       

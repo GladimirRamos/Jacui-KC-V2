@@ -4,7 +4,7 @@
 
 class PhaseAgendaRestore {
 public:
-  bool observe(bool phaseFault, bool externalFault, bool inputsValid,
+  bool observe(bool phaseFault, bool inputsValid,
                bool local, bool agenda, uint32_t operatorRevision) {
     if (state_ == CANCELLED) {
       if (!phaseFault) {
@@ -20,9 +20,8 @@ public:
     }
 
     if (state_ == RESTORED) {
-      if (inputsValid && externalFault) {
+      if (inputsValid && phaseFault) {
         state_ = WAITING;
-        externalSeen_ = true;
       } else if (!phaseFault) {
         state_ = IDLE;
       }
@@ -41,19 +40,9 @@ public:
       }
       state_ = WAITING;
       operatorRevision_ = operatorRevision;
-      externalSeen_ = externalFault;
     }
 
-    if (state_ == WAITING && inputsValid && !local) {
-      if (externalFault) {
-        externalSeen_ = true;
-      } else if (externalSeen_) {
-        return true;
-      } else if (!phaseFault) {
-        state_ = IDLE;
-      }
-    }
-    return false;
+    return state_ == WAITING && inputsValid && !local && !phaseFault;
   }
 
   bool restored() const { return state_ == RESTORED; }
@@ -64,6 +53,5 @@ public:
 private:
   enum State { IDLE, WAITING, RESTORED, CANCELLED };
   State state_ = IDLE;
-  bool externalSeen_ = false;
   uint32_t operatorRevision_ = 0;
 };
