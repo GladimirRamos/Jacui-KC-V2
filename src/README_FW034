@@ -1,0 +1,36 @@
+FIRMWARE 0.3.4 - ALTERACOES DE 02/01/2027
+
+Conexao Wi-Fi e Blynk
+- Mantido o prazo de conexao Wi-Fi em 50 segundos por ciclo.
+- Aumentado o prazo do ciclo de conexao com a nuvem de 10 para 30 segundos.
+- Aumentado o timeout do socket TLS de 6 para 30 segundos.
+- Acrescentado intervalo de 10 segundos entre ciclos de conexao malsucedidos
+  com a nuvem, mantendo as tentativas automaticas.
+- Corrigida a comparacao dos prazos Wi-Fi e nuvem para funcionar na virada
+  do contador millis(). O prazo da nuvem nao interrompe uma operacao de socket
+  em andamento.
+
+Supervisor
+- Corrigida a ordem de leitura dos marcadores de atividade e do tempo atual,
+  evitando o falso timeout de 4294967295 ms.
+- Removida a dispensa de verificacao da atividade da tarefa Blynk quando o
+  ultimo estado registrado indicava conexao online.
+- Mantidas as protecoes do motor e a sincronizacao diaria do RTC por NTP.
+
+Logs e diagnostico
+- Registradas as mudancas de estado do Wi-Fi e do Blynk.
+- Registrados na serial, a cada minuto, heap livre, minimo historico e maior
+  bloco disponivel para auxiliar na investigacao de falhas de alocacao.
+- Registrado o horario no momento do evento; quando o RTC nao esta disponivel
+  ou seus dados estao em uso, o log informa o uptime em milissegundos.
+- Mantidos eventos em fila durante a desconexao do Blynk, para tentativa de
+  envio apos a reconexao. A fila armazena ate 20 mensagens em RAM: quando
+  cheia, mensagens novas sao descartadas com aviso na serial; ela e perdida
+  no reinicio e o recebimento pelo servidor nao e confirmado.
+- O diagnostico de memoria nao corrige, por si so, a causa do abort observado
+  na alocacao do Modbus.
+
+Validacao
+- Compilacao concluida para os ambientes jacui, levante, coqueiro e TESTE.
+- Testes locais de prazo e de virada de millis() concluidos.
+- Teste de campo no equipamento ainda pendente.

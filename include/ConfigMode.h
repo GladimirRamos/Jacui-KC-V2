@@ -3,6 +3,7 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Update.h>
+#include "CloudRetryDelay.h"
 
 static const char configForm[] PROGMEM = R"html(
 <!DOCTYPE HTML>
@@ -396,8 +397,9 @@ void enterConnectNet() {
 
   WiFi.begin(configStore.wifiSSID, configStore.wifiPass);
 
-  unsigned long timeoutMs = millis() + WIFI_NET_CONNECT_TIMEOUT;
-  while ((timeoutMs > millis()) && (WiFi.status() != WL_CONNECTED))
+  uint32_t startedMs = millis();
+  while (!hasElapsed(millis(), startedMs, WIFI_NET_CONNECT_TIMEOUT) &&
+         (WiFi.status() != WL_CONNECTED))
   {
     delay(10);
     app_loop();
@@ -428,16 +430,26 @@ void enterConnectNet() {
 }
 
 void enterConnectCloud() {
+  static CloudRetryDelay retryDelay;
   BlynkState::set(MODE_CONNECTING_CLOUD);
+
+  if (WiFi.status() != WL_CONNECTED) {
+    retryDelay.reset();
+    BlynkState::set(MODE_CONNECTING_NET);
+    return;
+  }
+  if (!retryDelay.ready(millis())) {
+    return;
+  }
 
   Blynk.config(configStore.cloudToken, configStore.cloudHost, configStore.cloudPort);
   // A biblioteca Blynk passa milissegundos (6000) para WiFiClientSecure::setTimeout(), que espera segundos
   // (resultado: ~100 min). Isso mantinha a escrita TLS bloqueada quando o servidor deixava de responder.
-  _blynkWifiClient.setTimeout(6);
+  _blynkWifiClient.setTimeout(WIFI_CLOUD_SOCKET_TIMEOUT_SEC);
   Blynk.connect(0);
 
-  unsigned long timeoutMs = millis() + WIFI_CLOUD_CONNECT_TIMEOUT;
-  while ((timeoutMs > millis()) &&
+  uint32_t startedMs = millis();
+  while (!hasElapsed(millis(), startedMs, WIFI_CLOUD_CONNECT_TIMEOUT) &&
         (WiFi.status() == WL_CONNECTED) &&
         (!Blynk.isTokenInvalid()) &&
         (Blynk.connected() == false))
@@ -452,16 +464,19 @@ void enterConnectCloud() {
     }
   }
 
-  if (millis() > timeoutMs) {
+  if (hasElapsed(millis(), startedMs, WIFI_CLOUD_CONNECT_TIMEOUT)) {
     DEBUG_PRINT("Timeout");
   }
 
   if (Blynk.isTokenInvalid()) {
+    retryDelay.reset();
     config_set_last_error(BLYNK_PROV_ERR_TOKEN);
     BlynkState::set(MODE_WAIT_CONFIG); // TODO: retry after timeout
   } else if (WiFi.status() != WL_CONNECTED) {
+    retryDelay.reset();
     BlynkState::set(MODE_CONNECTING_NET);
   } else if (Blynk.connected()) {
+    retryDelay.reset();
     BlynkState::set(MODE_RUNNING);
     connectBlynkRetries = WIFI_CLOUD_MAX_RETRIES;
 
@@ -483,7 +498,7 @@ void enterConnectCloud() {
   } else {//if (--connectBlynkRetries <= 0) {
     //config_set_last_error(BLYNK_PROV_ERR_CLOUD);
     //BlynkState::set(MODE_ERROR);
-    // Aguarda o proximo loop para tentar novamente, pois o Blynk.run() já faz a reconexão
+    retryDelay.failed(millis(), WIFI_CLOUD_RETRY_DELAY_MS);
   }
 }
 

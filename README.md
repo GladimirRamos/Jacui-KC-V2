@@ -56,6 +56,14 @@ Os ambientes estão definidos em [`platformio.ini`](platformio.ini):
 
 Os ambientes possuem ajustes próprios, incluindo pino do sensor, limites de corrente e configuração Blynk. Confira a configuração correspondente em [`src/Main.cpp`](src/Main.cpp) antes de gravar.
 
+### Conexão e diagnóstico
+
+O Wi-Fi é tentado por até 50 segundos por ciclo. O socket TLS e o ciclo de conexão com a nuvem usam timeout de 30 segundos, e um ciclo que termina sem sucesso aguarda 10 segundos antes do próximo. O timeout do ciclo da nuvem não interrompe uma operação de socket em andamento.
+
+Eventos aguardam a reconexão do Blynk em uma fila de 20 mensagens em RAM. Quando cheia, mensagens novas são descartadas com aviso na serial; a fila também é perdida ao reiniciar e a entrega não é confirmada pelo servidor. O horário é capturado na geração do evento; se o RTC não estiver disponível ou seus dados estiverem em uso, o log indica o uptime em milissegundos.
+
+O log serial informa mudanças de estado de rede e, a cada minuto, heap livre, mínimo histórico e maior bloco disponível. Esses dados ajudam a investigar falhas de alocação, mas não corrigem por si só sua causa.
+
 Na raiz do projeto, compile o ambiente desejado:
 
 ```sh

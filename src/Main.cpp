@@ -28,7 +28,7 @@
                      reconectar por tempo indefinido, sem reiniciar o ESP por falha de Wi-Fi ou do servidor.
 
         em ConfigMode.h, ajuste do timeout do cliente Wi-Fi para evitar bloqueio na escrita TLS quando o servidor não responde.
-                     linha 435 em ConfigMode.h adicionada a chamada _blynkWifiClient.setTimeout(6);
+                     ConfigMode.h configura o timeout do socket em segundos.
                      A biblioteca original Blynk passa milissegundos (6000) para WiFiClientSecure::setTimeout(), que espera segundos
                      (resultado: ~100 min). Isso mantinha a escrita TLS bloqueada quando o servidor deixava de responder (falha de internet).     
 
@@ -156,7 +156,7 @@ Inverter o sensor de nível da boia do Levante
 
 #endif
 
-#define BLYNK_FIRMWARE_VERSION "0.3.2"
+#define BLYNK_FIRMWARE_VERSION "0.3.4"
 
 #define USE_ESP32_DEV_MODULE
 #define HEARTBEAT_PIN 23  
@@ -174,6 +174,7 @@ Inverter o sensor de nível da boia do Levante
 #include "ModbusClientRTU.h"
 #include "soc/rtc_wdt.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "driver/rmt.h"
 #include <stdarg.h>
 #include <string.h>
@@ -285,7 +286,7 @@ SemaphoreHandle_t mtxI2C  = NULL;
 SemaphoreHandle_t mtxData = NULL;
 
 typedef struct {
-  char text[128];
+  char text[160];
 } LogMessage;
 
 QueueHandle_t qLog = NULL;
@@ -397,21 +398,6 @@ static inline void markAlive(uint32_t &marker, uint32_t nowMs) {
 
 void markBlynkAlive() {
   markAlive(lastAliveBlynk, millis());
-}
-
-static bool gBlynkOnline = false;
-
-void setBlynkOnline(bool online) {
-  portENTER_CRITICAL(&mtxAlive);
-  gBlynkOnline = online;
-  portEXIT_CRITICAL(&mtxAlive);
-}
-
-static inline bool getBlynkOnline() {
-  portENTER_CRITICAL(&mtxAlive);
-  bool online = gBlynkOnline;
-  portEXIT_CRITICAL(&mtxAlive);
-  return online;
 }
 
 static inline AliveSnapshot getAliveSnapshot() {
@@ -1391,7 +1377,6 @@ void TaskBlynk(void *pv)
     BlynkEdgent.run();
     markBlynkAlive();
     bool conectado = Blynk.connected();
-    setBlynkOnline(conectado);
 
     static bool conectadoAnterior = false;
     if (conectado != conectadoAnterior) {
@@ -1526,43 +1511,15 @@ void TaskBlynk(void *pv)
             }
         }
 
-// Envia logs da fila para o Blynk adicionando Data e Hora (máximo 10 por ciclo para evitar stack overflow)
+// Mantem eventos na fila enquanto o Blynk estiver desconectado.
 int logsProcessados = 0;
-while ((logsProcessados < 10) && (xQueueReceive(qLog, &logMsg, 0) == pdTRUE)) {
-    char logComTimestamp[150]; // Buffer para armazenar o log final com o tempo
-    SystemTimeData timeCopy;
-    bool rtcValido = false;
-
-    // 1. Copia a struct global de tempo de forma segura usando o Mutex
-    if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(10)) == pdTRUE) {
-        timeCopy = gTime;
-        // Aproveita o Mutex para checar se o RTC está saudável (sem erro)
-        if (!gRun.rtcError) {
-            rtcValido = true;
-        }
-        xSemaphoreGive(mtxData);
+while (logsProcessados < 10 && Blynk.connected() &&
+       xQueuePeek(qLog, &logMsg, 0) == pdTRUE) {
+    Blynk.virtualWrite(V45, logMsg.text);
+    if (!Blynk.connected()) {
+        break;
     }
-
-    // 2. Monta o timestamp baseado na validação do RTC
-    if (rtcValido) {
-        // Usa a string formatada "DD.MM.AAAA - HH:MM:SS" que a TaskRTC já gerou
-        snprintf(logComTimestamp, sizeof(logComTimestamp), "%s ", timeCopy.rtcText);
-    } else {
-        // Caso o RTC esteja com erro ou travado, põe o indicador genérico
-        snprintf(logComTimestamp, sizeof(logComTimestamp), "00.00.0000 - 00:00:00 ");
-    }
-    
-    // 3. Concatena o texto original do log que veio da fila
-    strncat(logComTimestamp, logMsg.text, sizeof(logComTimestamp) - strlen(logComTimestamp) - 1);
-    
-    // 4. Replica o log na UART0 (Serial) (funciona mesmo sem Blynk conectado)
-    Serial.println(logComTimestamp);
-
-    // 5. Envia para o pino virtual do Terminal/Log no Blynk (apenas se conectado)
-    if (Blynk.connected()) {
-        Blynk.virtualWrite(V45, logComTimestamp);
-    }
-    
+    xQueueReceive(qLog, &logMsg, 0);
     logsProcessados++;
 }
 
@@ -3132,6 +3089,10 @@ void TaskSupervisor(void *pv) {
    // Contador para controlar a checagem do Watchdog a cada 1 segundo
    uint8_t ciclosWatchdog = 0; 
   bool logForceResetJaEnviado = false;
+  bool wifiStatusInicializado = false;
+  bool wifiAnterior = false;
+  State ultimoEstadoBlynk = MODE_MAX_VALUE;
+  uint32_t ultimoLogHeap = 0;
 
    for (;;) {
       // Roda a cada 250ms - só faz a checagem a cada 4 ciclos (4 x 250ms = 1000ms = 1s)
@@ -3139,8 +3100,8 @@ void TaskSupervisor(void *pv) {
       if (ciclosWatchdog >= 4) {
          ciclosWatchdog = 0; // Reseta o contador
 
-         uint32_t now = millis();
          AliveSnapshot alive = getAliveSnapshot();
+         uint32_t now = millis();
 
          // 1. Captura o estado atual do Blynk para avaliar a saúde do sistema
          State estadoBlynkAtual = BlynkState::get();
@@ -3148,7 +3109,26 @@ void TaskSupervisor(void *pv) {
          
          // Ignora falha de RTC/Timeout enquanto Blynk estiver em configuração/espera por Wi-Fi
          bool blynkEmConfiguracao = (estadoBlynkNum == 0 || estadoBlynkNum == 1); // WAIT CONFIG / CONFIG
-         bool blynkRodandoOnline  = getBlynkOnline();
+         bool wifiConectado = WiFi.status() == WL_CONNECTED;
+
+         if (!wifiStatusInicializado || wifiConectado != wifiAnterior) {
+            wifiStatusInicializado = true;
+            wifiAnterior = wifiConectado;
+            queueLogf("Wi-Fi %s", wifiConectado ? "conectado" : "desconectado");
+         }
+         if (estadoBlynkAtual != ultimoEstadoBlynk) {
+            ultimoEstadoBlynk = estadoBlynkAtual;
+            char stateText[24];
+            updateBlynkStateText(estadoBlynkNum, stateText, sizeof(stateText));
+            queueLogf("Blynk estado: %s", stateText);
+         }
+         if (now - ultimoLogHeap >= 60000UL) {
+            ultimoLogHeap = now;
+            ESP_LOGI(TAG_SUPERVISOR, "Heap: livre=%lu minimo=%lu maior_bloco=%lu bytes",
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+         }
 
          // Verifica status do RTC de forma thread-safe
          bool rtcError = false;
@@ -3165,7 +3145,7 @@ void TaskSupervisor(void *pv) {
          }
          */
          // 2. Cálculo de Saúde isolado para evitar divergências nos logs
-        bool blynkSaudavel =  blynkEmConfiguracao || blynkRodandoOnline || (now - alive.blynk < 180000UL);
+        bool blynkSaudavel = blynkEmConfiguracao || (now - alive.blynk < 180000UL);
 
          bool ok = 
             !rtcErrorEfetivo &&
@@ -3231,7 +3211,7 @@ void TaskSupervisor(void *pv) {
 
          // 3. Atualização das variáveis globais de telemetria de forma segura
          if (xSemaphoreTake(mtxData, pdMS_TO_TICKS(50)) == pdTRUE) {
-            gRun.wifiConnected = WiFi.status() == WL_CONNECTED;
+            gRun.wifiConnected = wifiConectado;
             gRun.rssi = WiFi.RSSI();
             gRun.temp = ((temprature_sens_read() - 32) / 1.8) - calTemp; 
             gRun.blynkState = estadoBlynkAtual; 
@@ -3595,10 +3575,25 @@ void queueLogf(const char *fmt, ...)
   LogMessage msg;
   memset(&msg, 0, sizeof(msg));
 
+  char eventText[128];
   va_list args;
   va_start(args, fmt);
-  vsnprintf(msg.text, sizeof(msg.text), fmt, args);
+  vsnprintf(eventText, sizeof(eventText), fmt, args);
   va_end(args);
+
+  char timestamp[32];
+  bool rtcValido = false;
+  if (mtxData && xSemaphoreTake(mtxData, 0) == pdTRUE) {
+    if (!gRun.rtcError && gTime.year >= 2026 && gTime.rtcText[0] != '\0') {
+      snprintf(timestamp, sizeof(timestamp), "%.21s", gTime.rtcText);
+      rtcValido = true;
+    }
+    xSemaphoreGive(mtxData);
+  }
+  if (!rtcValido) {
+    snprintf(timestamp, sizeof(timestamp), "uptime=%lums", (unsigned long)millis());
+  }
+  snprintf(msg.text, sizeof(msg.text), "%s %s", timestamp, eventText);
 
   ESP_LOGI(TAG_BLYNK, "%s", msg.text);
 

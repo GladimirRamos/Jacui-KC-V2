@@ -113,7 +113,9 @@
 
 #define WIFI_CLOUD_MAX_RETRIES        10    // 500 Maximum number of retries to connect to Blynk cloud 
 #define WIFI_NET_CONNECT_TIMEOUT      50000 // 50000 Maximum time to wait for WiFi connection (ms)
-#define WIFI_CLOUD_CONNECT_TIMEOUT    10000 // 50000 Maximum time to wait for Blynk cloud connection (ms)
+#define WIFI_CLOUD_CONNECT_TIMEOUT    30000 // Maximum time to wait for Blynk cloud connection (ms)
+#define WIFI_CLOUD_SOCKET_TIMEOUT_SEC 30      // Timeout do socket TLS em segundos
+#define WIFI_CLOUD_RETRY_DELAY_MS     10000UL // Intervalo entre ciclos de tentativa
 #define WIFI_AP_IP                    IPAddress(192, 168, 4, 1)
 #define WIFI_AP_Subnet                IPAddress(255, 255, 255, 0)
 //#define WIFI_CAPTIVE_PORTAL_ENABLE
